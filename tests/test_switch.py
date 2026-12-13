@@ -174,7 +174,13 @@ async def test_home_assistant_with_tcp_projector(hass, projector_server):
     result = await hass.config_entries.flow.async_init(
         DOMAIN,
         context={"source": config_entries.SOURCE_USER},
-        data={
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "pjlink"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
             "name": "Titan Noir Max",
             "host": "127.0.0.1",
             "port": projector.port,

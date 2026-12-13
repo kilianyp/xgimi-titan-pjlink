@@ -1,51 +1,170 @@
-# XGIMI Titan PJLink
+# XGIMI Titan
 
 > Credit to the Home Assistant community post
 > [Xgimi Titan Noir PJLink functionality is broken](https://community.home-assistant.io/t/xgimi-titan-noir-pjlink-functionality-is-broken/1039406)
 > for documenting the PJLink issue and workaround that inspired this integration.
 
-A small, local Home Assistant integration for **XGIMI Titan projector power
-control**. It provides one dashboard switch per projector, configured in the UI.
-It sends only PJLink Class 1 `POWR` commands and never performs input discovery.
+Local Home Assistant integration for the **XGIMI TITAN Noir Max**, with two modes:
 
-The initial target is the **XGIMI TITAN Noir Max**. Hardware compatibility,
-including wake from standby, still needs verification. Version 0.1.0 is prepared
-for testing; it is not a hardware-validated release.
+- **PJLink power control:** one power switch, with configurable polling. Sends
+  only PJLink Class 1 `POWR` commands and never performs input discovery.
+- **Bluetooth feasibility test (experimental):** checks whether your local
+  Home Assistant Bluetooth adapter can advertise and pair as a HID remote.
+  **This test build sends no wake packets, keypresses, or power commands.**
 
-## Requirements
+**v0.2.0-beta.1 is a hardware feasibility build.** Bluetooth power control will
+follow only if the Home Assistant OS/BlueZ/adapter test succeeds. No physical
+Bluetooth validation has been completed for this integration.
 
-- Home Assistant **2026.10.4 or newer**.
-- A projector reachable from Home Assistant over TCP, normally on port **4352**.
-- PJLink enabled, with PJLink authentication disabled.
-- For network power on, the projector must keep PJLink accessible in standby.
-
-The integration adds no Python dependencies. It runs inside Home Assistant using
-its existing APIs and Python's standard library.
+PJLink enabled on the projector can keep its fans running in active standby.
+The Bluetooth work aims to allow the same silent deep standby as the physical
+remote, with PJLink and Serial Port Control disabled.
 
 ## Installation
 
+Requires **Home Assistant 2026.10.4 or newer**. Automated integration tests use
+2026.10.4; hardware compatibility remains unverified.
+
 ### HACS
 
-1. In HACS, open **Custom repositories** from the menu.
+1. Open HACS → menu → **Custom repositories**.
 2. Add `https://github.com/kilianyp/xgimi-titan-pjlink`, category **Integration**.
-3. Find **XGIMI Titan PJLink** and download it.
-4. Restart Home Assistant.
+3. Find **XGIMI Titan**, formerly named XGIMI Titan PJLink.
+4. For the Bluetooth test, enable **Show beta versions** in the repository's
+   download controls and select **v0.2.0-beta.1**.
+5. Download and restart Home Assistant.
 
-The repository is intended for HACS custom repositories; inclusion in HACS's
-default catalog is a separate process.
+Existing PJLink entries keep their configuration and entity IDs. The repository
+and component folder retain their original names, so this is an update to the
+same HACS integration.
 
 ### Manual installation
 
-1. Copy `custom_components/xgimi_titan_pjlink` into your Home Assistant
-   configuration directory's `custom_components` folder.
-2. Restart Home Assistant.
-
-The resulting path should be
+Download the release ZIP, then copy its
+`custom_components/xgimi_titan_pjlink` folder into your Home Assistant
+configuration directory's `custom_components` folder and restart Home Assistant.
+The resulting path is
 `<config>/custom_components/xgimi_titan_pjlink/manifest.json`.
 
-## Configuration
+The `dbus-fast` dependency is installed automatically by Home Assistant. Operation
+is local, with no external service or cloud account.
 
-Open **Settings → Devices & services → Add integration → XGIMI Titan PJLink**.
+## Run the Bluetooth feasibility test
+
+This mode requires a **local BlueZ adapter exposed to Home Assistant Core**.
+For Home Assistant OS under Proxmox, pass the USB adapter through to the HA OS
+VM. A remote ESPHome Bluetooth proxy cannot host this GATT server. The test does
+not require an IP address, YAML, an add-on, or operating system modifications.
+
+### Establish your baseline
+
+1. Disable **PJLink** and **Serial Port Control** on the projector.
+2. Shut down using the original remote and confirm that the fans stop after
+   normal cooling. Measure standby consumption if you have an energy monitor.
+3. Check whether your existing XGIMI integration can wake the projector from
+   that state. Its wake function can remain in use during this experiment.
+4. Record projector firmware, HA Core, HA OS, BlueZ version if available, and
+   Bluetooth adapter model. Downloaded diagnostics include the HA Core version
+   and adapter capabilities. BlueZ does not expose its daemon version through
+   these D-Bus interfaces; the test leaves that value unknown.
+
+### Pair and observe
+
+1. Turn the projector on with its original remote.
+2. Open **Settings → Devices & services → Add integration → XGIMI Titan**.
+3. Choose **Bluetooth feasibility test (experimental)**. Enter the projector's
+   **Bluetooth MAC address**, a test name, and the local adapter, normally
+   `hci0`. Use the adapter shown by Home Assistant's Bluetooth integration or
+   its diagnostics if you have multiple adapters.
+4. Open the new device and press **Start test**. Setup alone never advertises.
+5. Within **two minutes**, open the projector's Bluetooth accessory settings,
+   discover **HA Titan Remote**, and select it. Keep the original remote paired.
+6. Observe **Test status** and **HID ready** in Home Assistant. Check that the
+   physical remote and your other Bluetooth integrations still work.
+7. Press **Stop test**, or let the window expire. Download diagnostics from the
+   Bluetooth test entry's menu under **Settings → Devices & services**.
+
+The test registers HID, Device Information, and Battery services using the
+captured Titan report map and PnP identity. Its battery characteristic is a fixed
+100% value for the virtual remote, not a reading from the projector or remote.
+It retains the adapter's own Bluetooth address. After its first successful
+inspection, adapter selection follows that hardware address across `hci` number
+changes.
+
+### Interpret the result
+
+| Observation | Meaning |
+| --- | --- |
+| Ready to test | Adapter inspection succeeded; press Start test |
+| Advertising | BlueZ accepted GATT and advertisement registration; discovery still needs checking on the projector |
+| Projector connected | BlueZ sees the configured projector connected; HID readiness is not yet established |
+| HID ready | Target is connected, paired and bonded, has accessed the test GATT server, both reports have notification subscriptions, and no other device is connected on that adapter |
+| Test window ended / Stopped | This test's GATT objects and advertisement have been removed |
+| Adapter unavailable / Test failed | Download diagnostics for the capability, permission, registration, or connection error |
+
+**HID ready is a feasibility observation, not proof of working keys or projector
+power state.** BlueZ's notification subscription callbacks do not identify their
+peer. The test therefore withholds HID readiness while any other device is
+connected on the selected adapter. An unrelated connection can produce a
+conservative negative result even if the projector is subscribed.
+
+The test uses the **existing BlueZ pairing policy and agent**. It does not
+install a default agent, change adapter pairability, trust devices, remove bonds,
+stop scanning, reset the controller, or unregister another application's
+advertisements. Target GATT reads and writes reject other device identities;
+BlueZ itself still governs incoming pairing. If pairing fails, this can be an
+agent or policy limitation rather than an adapter limitation. Do not change HA OS
+system services to work around it. Stop and share the diagnostics first.
+
+During the window, connection and subscription observations refresh every two
+seconds. There is no Bluetooth polling or automatic advertising after the test
+ends or Home Assistant restarts. A BlueZ restart, adapter loss, or D-Bus failure
+ends the test and requires another manual Start test. Only one Titan test may use
+an adapter at a time; a full advertising slot fails explicitly without evicting
+another integration.
+
+Diagnostics redact configured names, hostnames, Bluetooth addresses and BlueZ
+device paths. They contain capabilities, live registration/connection flags,
+checks observed during the window, and errors; no bonding keys or list of paired
+devices is exported. `checks_observed` retains milestones after the window ends,
+while live registration and HID readiness flags return to false.
+
+### What to report
+
+Send the downloaded diagnostics together with:
+
+- Projector firmware, HA OS and BlueZ versions where available, adapter model.
+- Whether **HA Titan Remote** appeared and pairing completed.
+- Whether **HID ready** appeared during the window.
+- Whether the original remote and normal HA Bluetooth devices kept working.
+- Whether the physical remote baseline produced silent standby with PJLink and
+  Serial Port Control disabled.
+
+Successful registration alone does not pass the hardware gate. Discovery,
+projector pairing, incoming connection, subscriptions, and scanning coexistence
+must all be verified before implementing power commands. If this adapter cannot
+support the required roles concurrently, the next options are a dedicated USB
+Bluetooth adapter or an ESP32 backend. No extra hardware is required for this
+initial test.
+
+### Rollback
+
+Stop the test and remove only its Bluetooth test entry. To revert the component,
+select the previous version in HACS or restore the previous component folder,
+then restart Home Assistant. Existing PJLink entries can remain configured.
+Keep projector PJLink disabled if enabling it causes unwanted standby fan noise.
+A bond created by the test is owned by BlueZ; removing the integration does not
+delete it. You can forget **HA Titan Remote** in the projector's accessory menu.
+
+## PJLink power control
+
+Requires a projector reachable from Home Assistant over TCP, normally port
+**4352**, with PJLink enabled and authentication disabled. For network power on,
+PJLink must remain accessible in standby. This can prevent silent deep standby
+on Titan firmware, independently of the polling interval.
+
+Open **Settings → Devices & services → Add integration → XGIMI Titan** and
+choose **PJLink power control**.
 
 | Setting | Default | Description |
 | --- | --- | --- |
@@ -54,23 +173,17 @@ Open **Settings → Devices & services → Add integration → XGIMI Titan PJLin
 | Port | 4352 | PJLink TCP port |
 | Polling interval | 10 seconds | From 1 to 3600 seconds |
 
-Setup queries the actual power state before saving the configuration. Add the
-integration again for each additional projector. The same hostname and port
-cannot be added twice. Hostname aliases and IP addresses are distinct endpoints;
-use one consistent address for each projector. A DHCP reservation is recommended.
+Setup queries the actual power state before saving. Add the integration again
+for each additional projector. The same hostname and port cannot be added twice.
+Use one consistent address per projector; a DHCP reservation is recommended.
 
-The default entity is `switch.titan_noir_max_power`. Add this switch to your
-dashboard or use Home Assistant's standard `switch.turn_on` and `switch.turn_off`
-actions in automations. You can rename the device and entity in Home Assistant.
+The default entity is `switch.titan_noir_max_power`. Use standard
+`switch.turn_on` and `switch.turn_off` actions in automations. Rename the device
+and entity through Home Assistant as desired.
 
-To change the polling interval after setup, open **Settings → Devices & services
-→ XGIMI Titan PJLink → Configure**. The form shows the current interval and
-accepts values from 1 to 3600 seconds. Saving automatically reloads the integration
-with the new interval and retains the existing device, switch, and entity ID.
-
-To change the IP address or port, remove and add the integration again.
-
-## State and reliability
+Change polling under **Settings → Devices & services → XGIMI Titan → Configure**
+on the PJLink entry. Saving reloads it and retains the device, switch and entity
+ID. To change the IP address or port, remove and add that entry again.
 
 | PJLink state | Meaning | Switch |
 | --- | --- | --- |
@@ -80,42 +193,22 @@ To change the IP address or port, remove and add the integration again.
 | 3 | Warming up | On |
 | Timeout, connection failure, or invalid response | State cannot be confirmed | Unavailable |
 
-Only queried states are shown. An `OK` acknowledgement does not change the switch
-by itself. After a successful power command, state is queried immediately. The
-integration then polls every two seconds while warming or cooling, and for up to
-60 seconds while waiting for the requested transition to begin. A configured
-interval shorter than two seconds is respected.
+An `OK` acknowledgement does not change the switch by itself. After a successful
+command, power is queried immediately. The integration polls every two seconds
+while warming or cooling, and for up to 60 seconds while waiting for the requested
+transition to begin. A configured interval shorter than two seconds is respected.
 
-Changes made with the physical remote appear on the next poll. Failed connections
-recover automatically through normal polling. If the projector is unreachable
-when Home Assistant starts, setup retries automatically. A reload obtains fresh
-state, and unloading stops polling. Requests to each projector are serialized,
-use carriage-return framing, and have a five-second network timeout.
+Physical remote changes appear on the next poll. Failed connections recover
+through normal polling; unreachable startup retries automatically. Reload obtains
+fresh state and unload stops polling. Requests are serialized, use
+carriage-return framing and have a five-second timeout.
 
-## Limitations and troubleshooting
+PJLink authentication is unsupported. Input switching, volume and other PJLink
+features are not exposed. `ERR1` means unsupported command, `ERR2` invalid
+parameter, `ERR3` temporarily unavailable, and `ERR4` projector failure; these
+appear as action errors and preserve the last confirmed state.
 
-- **Standby wake is unverified.** If the projector shuts down its network
-  interface in standby, PJLink cannot turn it on. The switch becomes unavailable
-  rather than claiming that a timeout means off. Bluetooth wake is outside this
-  version's scope.
-- **Authentication is unsupported.** Setup shows a specific error when PJLink
-  authentication is required. Disable it in the projector's PJLink settings to
-  use this integration.
-- **No input commands.** The community reports malformed input discovery on Titan
-  firmware 1.33.4. This integration avoids the command entirely. It does not
-  provide input switching, volume control, or other projector features.
-- **Command rejected:** PJLink `ERR1` means unsupported command, `ERR2` invalid
-  parameter, `ERR3` temporarily unavailable, and `ERR4` a projector failure. These
-  are surfaced as action errors. An explicit rejection preserves the last
-  confirmed switch state.
-- **Cannot connect:** verify the address, PJLink setting, port, firewall, and
-  connectivity from the Home Assistant host. Turn the projector on manually for
-  the initial setup if necessary.
-
-To remove the integration, delete its entry under **Settings → Devices &
-services**, then remove it through HACS or delete its custom component folder.
-
-## Development
+## Development and protocol credits
 
 Use Python **3.14.2 or newer** and [uv](https://docs.astral.sh/uv/).
 
@@ -126,26 +219,23 @@ uv run --frozen ruff format --check .
 uv run --frozen pytest -q --cov --cov-report=term-missing
 ```
 
-The tests use Home Assistant 2026.10.4, its custom-component test fixtures, and a
-loopback TCP projector simulator. Test dependencies are development-only and are
-not installed by Home Assistant. Tests block external network access. GitHub
-Actions run tests, lint, formatting, hassfest, and HACS validation.
+Tests use Home Assistant 2026.10.4, a loopback PJLink server and mocked BlueZ
+D-Bus services. They check setup, entities, permissions, subscriptions, adapter
+identity, exclusive adapter use, bounded cleanup, cancellation, reload and
+redaction. Tests block external network access. GitHub Actions also run hassfest
+and HACS validation. Passing automated tests does not establish physical Bluetooth
+compatibility or silent standby.
 
-Before publishing a hardware-validated release, check the following on a real
-TITAN Noir Max:
+Bluetooth protocol research is credited to:
 
-- [ ] Install through a HACS custom repository and configure through the UI.
-- [ ] Turn off, wait for standby, and wake over PJLink.
-- [ ] Confirm remote-control changes appear in Home Assistant.
-- [ ] Disconnect the network: the switch becomes unavailable.
-- [ ] Restore the network: the switch recovers automatically.
-- [ ] Restart Home Assistant and reload the integration: actual state returns.
+- [mrmachine/esp32-remote](https://github.com/mrmachine/esp32-remote), especially
+  the [Titan profile](https://github.com/mrmachine/esp32-remote/blob/main/docs/xgimi-titan-noir-profile.md)
+  and [power/pairing research](https://github.com/mrmachine/esp32-remote/blob/main/docs/xgimi-power-and-pairing.md).
+- [manymuch/Xgimi-4-Home-Assistant](https://github.com/manymuch/Xgimi-4-Home-Assistant)
+  for the wake protocol reference; wake transmission is not in this feasibility build.
+- [BlueZ D-Bus API documentation](https://github.com/bluez/bluez/tree/master/doc).
 
-## References
-
-- [Reported Titan PJLink issue](https://community.home-assistant.io/t/xgimi-titan-noir-pjlink-functionality-is-broken/1039406)
-- [Home Assistant coordinator architecture](https://developers.home-assistant.io/docs/integration_fetching_data/)
-- [HACS integration requirements](https://hacs.xyz/docs/publish/integration/)
-
-MIT licensed. This is an independent community integration, unaffiliated with
-XGIMI. The included projector icon is an original generic illustration.
+The GATT implementation was written independently from the documented API and
+captured protocol facts; no GPL implementation code was incorporated. This
+repository remains MIT licensed. It is an independent community integration,
+unaffiliated with XGIMI. The projector icon is an original generic illustration.

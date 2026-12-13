@@ -23,12 +23,20 @@ _INPUT = {
 }
 
 
-async def test_user_flow(hass, mock_client):
+async def _start(hass):
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
+    assert result["type"] is FlowResultType.MENU
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "pjlink"}
+    )
+
+
+async def test_user_flow(hass, mock_client):
+    result = await _start(hass)
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
+    assert result["step_id"] == "pjlink"
     assert not result["errors"]
     # Exercise the same serialization used by the configuration UI's HTTP API.
     fields = probatio.to_field_list(
@@ -44,7 +52,7 @@ async def test_user_flow(hass, mock_client):
         await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Titan Noir Max"
-    assert result["data"] == _INPUT
+    assert result["data"] == {**_INPUT, "control_mode": "pjlink"}
     mock_client.get_power.assert_awaited_once()
     mock_client.set_power.assert_not_awaited()
 
@@ -59,9 +67,8 @@ async def test_user_flow(hass, mock_client):
 )
 async def test_connection_errors_allow_retry(hass, mock_client, error, reason):
     mock_client.get_power.side_effect = error
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}, data=_INPUT
-    )
+    result = await _start(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], _INPUT)
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": reason}
     mock_client.get_power.side_effect = None
@@ -76,9 +83,8 @@ async def test_connection_errors_allow_retry(hass, mock_client, error, reason):
 
 
 async def test_duplicate_endpoint(hass, config_entry, mock_client):
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}, data=_INPUT
-    )
+    result = await _start(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], _INPUT)
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
     mock_client.get_power.assert_not_awaited()
@@ -90,10 +96,10 @@ async def test_multiple_projectors_and_hostname_normalization(
     with patch(
         "custom_components.xgimi_titan_pjlink.async_setup_entry", return_value=True
     ):
-        result = await hass.config_entries.flow.async_init(
-            DOMAIN,
-            context={"source": config_entries.SOURCE_USER},
-            data={**_INPUT, "host": " Titan.Local. ", "name": " Second Titan "},
+        result = await _start(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {**_INPUT, "host": " Titan.Local. ", "name": " Second Titan "},
         )
         await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -116,9 +122,7 @@ async def test_multiple_projectors_and_hostname_normalization(
     ],
 )
 async def test_form_validates_input(hass, mock_client, field, value):
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": config_entries.SOURCE_USER}
-    )
+    result = await _start(hass)
     with pytest.raises(probatio.Invalid):
         result["data_schema"]({**_INPUT, field: value})
     mock_client.get_power.assert_not_awaited()
