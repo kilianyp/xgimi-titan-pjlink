@@ -26,9 +26,6 @@ its existing APIs and Python's standard library.
 
 ### HACS
 
-HACS requires a public repository. While this repository is private for review,
-use the manual installation instructions below. Once the repository is public:
-
 1. In HACS, open **Custom repositories** from the menu.
 2. Add `https://github.com/kilianyp/xgimi-titan-pjlink`, category **Integration**.
 3. Find **XGIMI Titan PJLink** and download it.
@@ -65,7 +62,13 @@ use one consistent address for each projector. A DHCP reservation is recommended
 The default entity is `switch.titan_noir_max_power`. Add this switch to your
 dashboard or use Home Assistant's standard `switch.turn_on` and `switch.turn_off`
 actions in automations. You can rename the device and entity in Home Assistant.
-To change the connection settings, remove and add the integration again.
+
+To change the polling interval after setup, open **Settings → Devices & services
+→ XGIMI Titan PJLink → Configure**. The form shows the current interval and
+accepts values from 1 to 3600 seconds. Saving automatically reloads the integration
+with the new interval and retains the existing device, switch, and entity ID.
+
+To change the IP address or port, remove and add the integration again.
 
 ## State and reliability
 
