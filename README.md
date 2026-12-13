@@ -1,5 +1,9 @@
 # XGIMI Titan PJLink
 
+> Credit to the Home Assistant community post
+> [Xgimi Titan Noir PJLink functionality is broken](https://community.home-assistant.io/t/xgimi-titan-noir-pjlink-functionality-is-broken/1039406)
+> for documenting the PJLink issue and workaround that inspired this integration.
+
 A small, local Home Assistant integration for **XGIMI Titan projector power
 control**. It provides one dashboard switch per projector, configured in the UI.
 It sends only PJLink Class 1 `POWR` commands and never performs input discovery.
