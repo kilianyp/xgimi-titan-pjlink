@@ -1,0 +1,34 @@
+{
+  "title": "XGIMI Titan PJLink",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Configure XGIMI Titan PJLink",
+        "description": "Connect to your projector over the local network. PJLink authentication must be disabled.",
+        "data": {
+          "name": "Projector name",
+          "host": "IP address or hostname",
+          "port": "Port",
+          "scan_interval": "Polling interval (seconds)"
+        },
+        "data_description": {
+          "scan_interval": "Between 1 and 3600 seconds. The default is 10 seconds."
+        }
+      }
+    },
+    "error": {
+      "auth_required": "The projector requires PJLink authentication. Disable PJLink authentication on the projector before adding it. Password authentication is not supported yet.",
+      "cannot_connect": "Could not query the projector's power state. Check its address and port, enable PJLink, and make sure it is reachable on the local network."
+    },
+    "abort": {
+      "already_configured": "This projector endpoint is already configured."
+    }
+  },
+  "entity": {
+    "switch": {
+      "power": {
+        "name": "Power"
+      }
+    }
+  }
+}
