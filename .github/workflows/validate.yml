@@ -3,6 +3,7 @@ name: Validate
 on:
   push:
   pull_request:
+  public:
   workflow_dispatch:
 
 permissions:
@@ -15,6 +16,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: home-assistant/actions/hassfest@master
   hacs:
+    if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
     steps:
       - uses: hacs/action@main
