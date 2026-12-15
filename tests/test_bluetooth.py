@@ -150,6 +150,7 @@ async def test_start_stop_and_preserve_shared_adapter(probe):
     assert backend.data["checks_observed"] == [
         "gatt_registration",
         "connectable_advertisement_registration",
+        "adapter_pairable",
     ]
     methods = [call[0] for call in bus.calls]
     assert methods.index("register_application") < methods.index(
@@ -378,3 +379,201 @@ async def test_released_advertisement_is_reflected_in_status(probe):
     advertisement.Release()
     assert backend.data["advertisement_registered"] is False
     assert backend.data["state"] == "checking"
+
+
+async def test_pairing_window_is_bounded_and_settings_restored(probe):
+    backend, bus = probe
+    properties = bus.objects[ADAPTER_PATH][ADAPTER]
+    properties["PairableTimeout"] = 90
+    await backend.async_start()
+    assert properties["Pairable"] is True
+    assert properties["PairableTimeout"] == 120
+    assert backend.data["pairing_window_opened"]
+    assert backend.data["adapters"][0]["pairable"]
+    assert not backend.data["pairing_settings_restored"]
+    await backend.async_stop()
+    assert properties["Pairable"] is False
+    assert properties["PairableTimeout"] == 90
+    assert backend.data["pairing_settings_restored"]
+    assert not backend.data["cleanup_errors"]
+
+
+async def test_existing_pairing_window_is_left_under_its_owner(probe):
+    backend, bus = probe
+    properties = bus.objects[ADAPTER_PATH][ADAPTER]
+    properties.update(Pairable=True, PairableTimeout=300)
+    await backend.async_start()
+    await backend.async_stop()
+    assert not any(call[0] == "set_adapter_property" for call in bus.calls)
+    assert properties["Pairable"] is True
+    assert properties["PairableTimeout"] == 300
+    assert backend.data["pairing_settings_restored"] is None
+
+
+@pytest.mark.parametrize("property_name", ["Pairable", "PairableTimeout"])
+async def test_pairing_permission_failure_closes_resources(probe, property_name):
+    backend, bus = probe
+    bus.failures[property_name] = ProbeError("org.bluez.Error.NotPermitted")
+    with pytest.raises(ProbeError, match="NotPermitted"):
+        await backend.async_start()
+    assert not bus.exported
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["Pairable"] is False
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["PairableTimeout"] == 0
+    assert backend.data["pairing_settings_restored"]
+
+
+async def test_missing_timeout_prevents_unbounded_pairing(probe):
+    backend, bus = probe
+    del bus.objects[ADAPTER_PATH][ADAPTER]["PairableTimeout"]
+    with pytest.raises(ProbeError, match="safely bound"):
+        await backend.async_start()
+    assert not any(call[0] == "set_adapter_property" for call in bus.calls)
+    assert not bus.exported
+
+
+async def test_cancel_after_enabling_pairing_restores_settings(probe):
+    backend, bus = probe
+    original_set = bus.set_adapter_property
+    enabled = asyncio.Event()
+
+    async def set_and_wait(adapter, name, value, **kwargs):
+        await original_set(adapter, name, value, **kwargs)
+        if name == "Pairable" and value.value:
+            enabled.set()
+            await asyncio.Event().wait()
+
+    bus.set_adapter_property = set_and_wait
+    task = asyncio.create_task(backend.async_start())
+    await enabled.wait()
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["Pairable"] is True
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["Pairable"] is False
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["PairableTimeout"] == 0
+    assert backend.data["pairing_settings_restored"]
+    assert not bus.exported
+
+
+async def test_ambiguous_pairing_timeout_still_restores_settings(probe):
+    backend, bus = probe
+    original_set = bus.set_adapter_property
+
+    async def set_then_timeout(adapter, name, value, **kwargs):
+        await original_set(adapter, name, value, **kwargs)
+        if name == "Pairable" and value.value:
+            raise TimeoutError
+
+    bus.set_adapter_property = set_then_timeout
+    with pytest.raises(ProbeError, match="TimeoutError"):
+        await backend.async_start()
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["Pairable"] is False
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["PairableTimeout"] == 0
+    assert backend.data["pairing_settings_restored"]
+
+
+@pytest.mark.parametrize("changed", ["daemon", "adapter", "policy"])
+async def test_cleanup_does_not_change_replacement_adapter_or_policy(probe, changed):
+    backend, bus = probe
+    await backend.async_start()
+    if changed == "daemon":
+        bus.owner = ":1.99"
+    elif changed == "adapter":
+        bus.objects[ADAPTER_PATH][ADAPTER]["Address"] = "00:00:00:00:00:00"
+    else:
+        bus.objects[ADAPTER_PATH][ADAPTER]["PairableTimeout"] = 60
+    call_count = len(bus.calls)
+    await backend.async_stop()
+    assert not any(call[0] == "set_adapter_property" for call in bus.calls[call_count:])
+    assert backend.data["cleanup_errors"]
+    assert backend.data["pairing_settings_restored"] is False
+    assert not bus.exported
+
+
+async def test_failure_to_close_pairing_keeps_daemon_timeout(probe):
+    backend, bus = probe
+    await backend.async_start()
+    bus.failures["Pairable"] = ProbeError("Cannot close pairing")
+    await backend.async_stop()
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["PairableTimeout"] == 120
+    assert not backend.data["pairing_settings_restored"]
+    assert "Cannot close" in backend.data["cleanup_errors"][0]
+
+
+async def test_pairing_close_must_be_confirmed_before_unlimited_timeout(probe):
+    backend, bus = probe
+    await backend.async_start()
+    original_set = bus.set_adapter_property
+
+    async def ignore_close(adapter, name, value, **kwargs):
+        if name == "Pairable" and not value.value:
+            return
+        await original_set(adapter, name, value, **kwargs)
+
+    bus.set_adapter_property = ignore_close
+    await backend.async_stop()
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["PairableTimeout"] == 120
+    assert not backend.data["pairing_settings_restored"]
+    assert "finite timeout" in backend.data["cleanup_errors"][0]
+
+
+async def test_daemon_timeout_expiry_can_be_restored(probe):
+    backend, bus = probe
+    await backend.async_start()
+    bus.objects[ADAPTER_PATH][ADAPTER]["Pairable"] = False
+    await backend.async_stop()
+    assert backend.data["pairing_settings_restored"]
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["PairableTimeout"] == 0
+
+
+async def test_pairing_milestones_survive_disconnect_and_stop(probe):
+    backend, bus = probe
+    await backend.async_start()
+    bus.objects[DEVICE_PATH][DEVICE].update(Connected=True, Paired=True, Bonded=True)
+    backend._objects = await bus.get_objects()
+    backend._observe_connection()
+    backend._application.keyboard.ReadValue({"device": Variant("o", DEVICE_PATH)})
+    backend._application.keyboard.StartNotify()
+    backend._application.consumer.StartNotify()
+    await backend.async_stop()
+    assert not backend.data["hid_ready"]
+    assert set(backend.data["checks_observed"]) >= {
+        "projector_paired",
+        "projector_bond",
+        "target_gatt_access",
+        "keyboard_subscription",
+        "consumer_subscription",
+        "hid_subscriptions_with_exclusive_target_connection",
+    }
+
+
+async def test_daemon_restart_between_restore_check_and_write(probe):
+    backend, bus = probe
+    await backend.async_start()
+    original_get = bus.get_objects
+
+    async def restart_after_read():
+        snapshot = await original_get()
+        bus.owner = ":1.99"
+        bus.objects[ADAPTER_PATH][ADAPTER].update(Pairable=True, PairableTimeout=300)
+        return snapshot
+
+    bus.get_objects = restart_after_read
+    await backend.async_stop()
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["PairableTimeout"] == 300
+    assert bus.objects[ADAPTER_PATH][ADAPTER]["Pairable"] is True
+    assert not backend.data["pairing_settings_restored"]
+    assert "owner changed" in backend.data["cleanup_errors"][0]
+
+
+async def test_active_adapter_renumbering_ends_test_without_modifying_replacement(
+    probe,
+):
+    backend, bus = probe
+    await backend.async_start()
+    bus.objects["/org/bluez/hci3"] = bus.objects.pop(ADAPTER_PATH)
+    with pytest.raises(ProbeError, match="Adapter changed during"):
+        await backend._read_adapter()
+    await backend.async_stop()
+    assert bus.objects["/org/bluez/hci3"][ADAPTER]["PairableTimeout"] == 120
+    assert not backend.data["pairing_settings_restored"]

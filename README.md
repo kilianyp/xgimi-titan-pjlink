@@ -12,7 +12,7 @@ Local Home Assistant integration for the **XGIMI TITAN Noir Max**, with two mode
   Home Assistant Bluetooth adapter can advertise and pair as a HID remote.
   **This test build sends no wake packets, keypresses, or power commands.**
 
-**v0.2.0-beta.1 is a hardware feasibility build.** Bluetooth power control will
+**v0.2.0-beta.2 is a hardware feasibility build.** Bluetooth power control will
 follow only if the Home Assistant OS/BlueZ/adapter test succeeds. No physical
 Bluetooth validation has been completed for this integration.
 
@@ -31,7 +31,7 @@ Requires **Home Assistant 2026.10.4 or newer**. Automated integration tests use
 2. Add `https://github.com/kilianyp/xgimi-titan-pjlink`, category **Integration**.
 3. Find **XGIMI Titan**, formerly named XGIMI Titan PJLink.
 4. For the Bluetooth test, enable **Show beta versions** in the repository's
-   download controls and select **v0.2.0-beta.1**.
+   download controls and select **v0.2.0-beta.2**.
 5. Download and restart Home Assistant.
 
 Existing PJLink entries keep their configuration and entity IDs. The repository
@@ -108,13 +108,25 @@ peer. The test therefore withholds HID readiness while any other device is
 connected on the selected adapter. An unrelated connection can produce a
 conservative negative result even if the projector is subscribed.
 
-The test uses the **existing BlueZ pairing policy and agent**. It does not
-install a default agent, change adapter pairability, trust devices, remove bonds,
-stop scanning, reset the controller, or unregister another application's
-advertisements. Target GATT reads and writes reject other device identities;
-BlueZ itself still governs incoming pairing. If pairing fails, this can be an
-agent or policy limitation rather than an adapter limitation. Do not change HA OS
-system services to work around it. Stop and share the diagnostics first.
+The test uses the **existing BlueZ pairing agent**. If the adapter is initially
+non-pairable, Start test enables incoming pairing with a **120-second BlueZ
+pairable timeout**. Stop, timeout, reload and HA shutdown close that window and
+restore the previous timeout. BlueZ's timer bounds incoming pairing if HA exits
+unexpectedly. An already-pairable adapter is left under its existing settings.
+Pairability is shared across the adapter; the existing agent still handles
+incoming pairing requests. GATT reads and writes accept only the configured
+projector's device identity.
+
+The test does not install a default agent, trust devices, remove bonds, stop
+scanning, reset the controller, or unregister another application's
+advertisements. Restoration checks the BlueZ service owner, adapter identity and
+pairable timeout, and reports a cleanup error instead of overwriting replacement
+hardware or settings changed by another application. If pairing fails despite an
+open window, the existing agent or policy may be insufficient. Stop and share
+diagnostics before changing HA OS system services.
+
+Beta 2 fixes beta 1's missing pairing window: beta 1 could advertise and accept a
+connection while the adapter still rejected incoming pairing.
 
 During the window, connection and subscription observations refresh every two
 seconds. There is no Bluetooth polling or automatic advertising after the test
@@ -126,8 +138,11 @@ another integration.
 Diagnostics redact configured names, hostnames, Bluetooth addresses and BlueZ
 device paths. They contain capabilities, live registration/connection flags,
 checks observed during the window, and errors; no bonding keys or list of paired
-devices is exported. `checks_observed` retains milestones after the window ends,
-while live registration and HID readiness flags return to false.
+devices is exported. `checks_observed` retains individual pairing, target GATT access, and keyboard
+and consumer subscription milestones after the window ends, while live
+registration and HID readiness flags return to false. `pairing_window_opened`
+reports whether this test enabled adapter pairing; `pairing_settings_restored`
+reports cleanup of those settings (null when no change was required).
 
 ### What to report
 

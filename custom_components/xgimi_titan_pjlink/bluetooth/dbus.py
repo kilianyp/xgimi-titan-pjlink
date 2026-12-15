@@ -41,14 +41,21 @@ class BlueZBus:
                 self._bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
 
     async def _call(
-        self, path: str, interface: str, member: str, signature: str = "", body=None
+        self,
+        path: str,
+        interface: str,
+        member: str,
+        signature: str = "",
+        body=None,
+        *,
+        destination: str = "org.bluez",
     ) -> list:
         if self._bus is None:
             raise ProbeError("System D-Bus is not connected")
         async with asyncio.timeout(5):
             reply = await self._bus.call(
                 Message(
-                    destination="org.bluez",
+                    destination=destination,
                     path=path,
                     interface=interface,
                     member=member,
@@ -106,6 +113,18 @@ class BlueZBus:
     async def unregister_advertisement(self, adapter: str, path: str) -> None:
         await self._call(
             adapter, ADVERTISING_MANAGER, "UnregisterAdvertisement", "o", [path]
+        )
+
+    async def set_adapter_property(
+        self, adapter: str, name: str, value: Variant, *, owner: str
+    ) -> None:
+        await self._call(
+            adapter,
+            "org.freedesktop.DBus.Properties",
+            "Set",
+            "ssv",
+            [ADAPTER, name, value],
+            destination=owner,
         )
 
     def disconnect(self) -> None:

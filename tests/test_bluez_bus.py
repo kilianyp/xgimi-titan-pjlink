@@ -157,3 +157,21 @@ def test_exported_properties_encode_on_the_wire():
     assert message._marshall(False)
     assert objects[ad.path][ad.name]["Timeout"].value == 120
     assert not ad.path.startswith(app.path + "/")
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("Pairable", Variant("b", True)), ("PairableTimeout", Variant("u", 120))],
+)
+async def test_pairing_property_messages(bus, name, value):
+    backend, connection = bus
+    await backend.set_adapter_property(ADAPTER_PATH, name, value, owner=":1.42")
+    message = connection.call.call_args.args[0]
+    assert message.destination == ":1.42"
+    assert message.interface == "org.freedesktop.DBus.Properties"
+    assert message.member == "Set"
+    assert message.path == ADAPTER_PATH
+    assert message.signature == "ssv"
+    assert message.body[0:2] == ["org.bluez.Adapter1", name]
+    assert message.body[2].value == value.value
+    assert message._marshall(False)

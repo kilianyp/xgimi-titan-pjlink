@@ -23,6 +23,7 @@ class FakeBlueZ:
                     "Address": ADAPTER_ADDRESS,
                     "Powered": True,
                     "Pairable": False,
+                    "PairableTimeout": 0,
                     "Discovering": True,
                     "Roles": ["central", "peripheral"],
                     "Modalias": "usb:v0000p0000d0000",
@@ -78,3 +79,11 @@ class FakeBlueZ:
 
     async def unregister_advertisement(self, adapter, path):
         self._record("unregister_advertisement", adapter, path)
+
+    async def set_adapter_property(self, adapter, name, value, *, owner):
+        self._record("set_adapter_property", adapter, name, value.value)
+        if owner != self.owner:
+            raise RuntimeError("BlueZ owner changed")
+        if name in self.failures:
+            raise self.failures[name]
+        self.objects[adapter][ADAPTER][name] = value.value

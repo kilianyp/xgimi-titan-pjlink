@@ -5,7 +5,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from time import monotonic
 
-from dbus_fast import DBusError
+from dbus_fast import DBusError, Variant
 
 from ..const import BLUETOOTH_TEST_SECONDS
 from .dbus import (
@@ -25,8 +25,8 @@ _ACTIVE_ADAPTERS: dict[str, BluetoothProbe] = {}
 class BluetoothProbe:
     """Observe GATT/HID feasibility without transmitting keys or wake packets.
 
-    The existing BlueZ pairing policy is preserved. No default agent is
-    installed and no adapter, discovery, pairing, trust, or bond setting changes.
+    A bounded adapter pairing window uses the existing BlueZ agent. Discovery,
+    default agents, trust and bonds are left under the existing system policy.
     """
 
     def __init__(
@@ -57,6 +57,8 @@ class BluetoothProbe:
         self._exported: list[str] = []
         self._gatt_attempted = self._advertising_attempted = False
         self._owner: str | None = None
+        self._original_pairable_timeout: int | None = None
+        self._pairable_attempted = False
         self._lease: str | None = None
         self._objects: dict = {}
         self._data = self._initial_data()
@@ -80,6 +82,8 @@ class BluetoothProbe:
             "last_error": None,
             "cleanup_errors": [],
             "pairing_policy": "existing_bluez_agent_only",
+            "pairing_window_opened": False,
+            "pairing_settings_restored": None,
             "power_commands_available": False,
             "bluez_version": None,
             "bluez_version_note": "Not exposed by the inspected D-Bus interfaces",
@@ -119,6 +123,7 @@ class BluetoothProbe:
                 "adapter": path.rsplit("/", 1)[-1],
                 "powered": value[ADAPTER].get("Powered", False),
                 "pairable": value[ADAPTER].get("Pairable", False),
+                "pairable_timeout": value[ADAPTER].get("PairableTimeout"),
                 "discovering": value[ADAPTER].get("Discovering", False),
                 "roles": value[ADAPTER].get("Roles", []),
                 "modalias": value[ADAPTER].get("Modalias"),
@@ -140,6 +145,10 @@ class BluetoothProbe:
             else:
                 matches = path.rsplit("/", 1)[-1] == self.adapter
             if matches:
+                if self._task is not None and path != self._adapter_path:
+                    raise ProbeError(
+                        "Adapter changed during the test; start a new test"
+                    )
                 self._adapter_path = path
                 self.adapter_address = address or None
                 self._data["selected_adapter"] = path.rsplit("/", 1)[-1]
@@ -175,6 +184,7 @@ class BluetoothProbe:
                 "Only the configured projector is allowed",
             )
         self._data["target_read_observed"] = True
+        self._observe_check("target_gatt_access")
 
     def _subscriptions_changed(self) -> None:
         self._observe_connection()
@@ -240,10 +250,99 @@ class BluetoothProbe:
         )
         if connected:
             self._observe_check("projector_connection")
+        if paired:
+            self._observe_check("projector_paired")
         if paired and bonded:
             self._observe_check("projector_bond")
+        if keyboard:
+            self._observe_check("keyboard_subscription")
+        if consumer:
+            self._observe_check("consumer_subscription")
         if ready:
             self._observe_check("hid_subscriptions_with_exclusive_target_connection")
+
+    async def _open_pairing_window(self) -> None:
+        properties = self._objects[self._adapter_path][ADAPTER]
+        if not properties.get("Pairable"):
+            timeout = properties.get("PairableTimeout")
+            if not isinstance(timeout, int) or not self.adapter_address:
+                raise ProbeError(
+                    "Cannot safely bound and restore adapter pairing settings"
+                )
+            self._original_pairable_timeout = timeout
+            self._data["pairing_settings_restored"] = False
+            # Set the daemon's timeout first: a crashed HA process must not leave
+            # an adapter that was non-pairable accepting new pairings forever.
+            await self._bus.set_adapter_property(
+                self._adapter_path,
+                "PairableTimeout",
+                Variant("u", self._seconds),
+                owner=self._owner,
+            )
+            self._pairable_attempted = True
+            await self._bus.set_adapter_property(
+                self._adapter_path,
+                "Pairable",
+                Variant("b", True),
+                owner=self._owner,
+            )
+            await self._read_adapter()
+            properties = self._objects[self._adapter_path][ADAPTER]
+            if (
+                not properties.get("Pairable")
+                or properties.get("PairableTimeout") != self._seconds
+            ):
+                raise ProbeError("BlueZ did not enable the bounded pairing window")
+            self._data["pairing_window_opened"] = True
+        self._observe_check("adapter_pairable")
+
+    async def _restore_pairing_settings(self) -> None:
+        original_timeout = self._original_pairable_timeout
+        if original_timeout is None:
+            return
+        try:
+            if await self._bus.get_owner() != self._owner:
+                raise ProbeError("BlueZ changed; pairing settings restoration skipped")
+            objects = await self._bus.get_objects()
+            properties = objects.get(self._adapter_path, {}).get(ADAPTER, {})
+            if properties.get("Address", "").upper() != self.adapter_address:
+                raise ProbeError(
+                    "Adapter changed; pairing settings restoration skipped"
+                )
+            timeout = properties.get("PairableTimeout")
+            if not self._pairable_attempted and timeout == original_timeout:
+                self._data["pairing_settings_restored"] = True
+                return
+            if timeout != self._seconds:
+                raise ProbeError(
+                    "Pairing settings changed externally; restoration skipped"
+                )
+            if self._pairable_attempted and properties.get("Pairable"):
+                await self._bus.set_adapter_property(
+                    self._adapter_path,
+                    "Pairable",
+                    Variant("b", False),
+                    owner=self._owner,
+                )
+            # Confirm pairing is closed before restoring a possibly unlimited
+            # timeout, including after a cancelled or ambiguous property write.
+            objects = await self._bus.get_objects()
+            properties = objects.get(self._adapter_path, {}).get(ADAPTER, {})
+            if properties.get("Pairable") is not False:
+                raise ProbeError(
+                    "Pairing did not close; leaving the finite timeout in place"
+                )
+            if original_timeout != self._seconds:
+                await self._bus.set_adapter_property(
+                    self._adapter_path,
+                    "PairableTimeout",
+                    Variant("u", original_timeout),
+                    owner=self._owner,
+                )
+            self._data["pairing_settings_restored"] = True
+        finally:
+            self._original_pairable_timeout = None
+            self._pairable_attempted = False
 
     async def async_start(self) -> None:
         """Advertise the test HID service for a bounded, user-started window."""
@@ -282,6 +381,9 @@ class BluetoothProbe:
                 self._data["pairable_at_start"] = interfaces[ADAPTER].get(
                     "Pairable", False
                 )
+                self._data["pairable_timeout_at_start"] = interfaces[ADAPTER].get(
+                    "PairableTimeout"
+                )
                 self._data["discovery_at_start"] = interfaces[ADAPTER].get(
                     "Discovering", False
                 )
@@ -311,6 +413,7 @@ class BluetoothProbe:
                 )
                 self._data["advertisement_registered"] = True
                 self._observe_check("connectable_advertisement_registration")
+                await self._open_pairing_window()
                 self._data["state"] = "advertising"
                 self._task = asyncio.create_task(self._run_window())
             except asyncio.CancelledError:
@@ -340,6 +443,9 @@ class BluetoothProbe:
                     self._data["discovery_during_test"] = self._objects[
                         self._adapter_path
                     ][ADAPTER].get("Discovering", False)
+                    self._data["pairable_during_test"] = self._objects[
+                        self._adapter_path
+                    ][ADAPTER].get("Pairable", False)
                     self._observe_connection()
                     self._publish()
             async with self._lock:
@@ -377,6 +483,10 @@ class BluetoothProbe:
                     self._bus.unexport(path)
                 except Exception as error:
                     self._data["cleanup_errors"].append(self._error_text(error))
+            try:
+                await self._restore_pairing_settings()
+            except Exception as error:
+                self._data["cleanup_errors"].append(self._error_text(error))
             try:
                 self._bus.disconnect()
             except Exception as error:
