@@ -1,7 +1,7 @@
 """Captured protocol facts; no third-party implementation code is included.
 
 Reference: mrmachine/esp32-remote, docs/xgimi-titan-noir-profile.md.
-This feasibility build exposes the profile but never sends remote key reports.
+The runtime exposes the profile and a guarded, manual Down-arrow test report.
 """
 
 import re

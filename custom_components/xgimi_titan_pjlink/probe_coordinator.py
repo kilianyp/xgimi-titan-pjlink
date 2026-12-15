@@ -62,3 +62,9 @@ class BluetoothProbeCoordinator(DataUpdateCoordinator[dict]):
 
     async def async_stop(self) -> None:
         await self.backend.async_stop()
+
+    async def async_test_down_arrow(self) -> None:
+        try:
+            await self.backend.async_test_down_arrow()
+        except ProbeError as error:
+            raise HomeAssistantError(str(error)) from error

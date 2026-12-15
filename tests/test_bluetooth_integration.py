@@ -206,3 +206,40 @@ async def test_pending_bond_disposed_on_entry_lifecycle(
     assert coordinator.backend.data["bonding_status"] == "cancelled"
     assert coordinator.backend.data["pairing_settings_restored"]
     assert any(call[0] == "pair" and call[1] == DEVICE_PATH for call in bluez.calls)
+
+
+async def test_manual_navigation_button_and_diagnostics(hass, bluetooth_entry, bluez):
+    from dbus_fast import Variant
+
+    from .fake_bluez import DEVICE_PATH
+
+    assert await hass.config_entries.async_setup(bluetooth_entry.entry_id)
+    await hass.async_block_till_done()
+    entity = "button.titan_bluetooth_test_test_down_arrow"
+    with pytest.raises(HomeAssistantError, match="Start a test"):
+        await hass.services.async_call(
+            "button", "press", {"entity_id": entity}, blocking=True
+        )
+    coordinator = bluetooth_entry.runtime_data
+    await coordinator.async_start()
+    bluez.emit_device(Connected=True, Paired=True, Bonded=True, ServicesResolved=True)
+    keyboard = coordinator.backend._application.keyboard
+    keyboard.ReadValue({"device": Variant("o", DEVICE_PATH)})
+    keyboard.StartNotify()
+    coordinator.backend._application.consumer.StartNotify()
+    with patch.object(keyboard, "emit_properties_changed") as emitted:
+        await hass.services.async_call(
+            "button", "press", {"entity_id": entity}, blocking=True
+        )
+    assert [call.args[0]["Value"] for call in emitted.call_args_list] == [
+        bytes.fromhex("0000510000000000"),
+        bytes(8),
+    ]
+    await coordinator.async_stop()
+    data = (await async_get_config_entry_diagnostics(hass, bluetooth_entry))[
+        "bluetooth_test"
+    ]
+    assert data["navigation_test"]["result"] == "queued"
+    assert data["last_active_observation"]["hid_ready"]
+    assert data["hid_ready"] is False
+    assert data["end_reason"] == "stopped"

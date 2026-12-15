@@ -1,7 +1,7 @@
 """A minimal HID-over-GATT server for observing pairing and subscriptions.
 
-No input notifications are transmitted by this feasibility build. The BlueZ
-daemon owns CCCDs, encryption, bonding, and its existing pairing-agent policy.
+The BlueZ daemon owns CCCDs, encryption and bonding. The runtime guards manual
+input notifications against the active window and configured projector state.
 """
 
 from collections.abc import Callable
@@ -113,6 +113,17 @@ class GattCharacteristic(ServiceInterface):
         self.notifying = False
         self.emit_properties_changed({"Notifying": False})
         self._changed()
+
+    def notify_input(self, value: bytes) -> None:
+        """Queue an input report; caller verifies the intended connected peer."""
+        if (
+            self.uuid != uuid16(0x2A4D)
+            or not self.notifying
+            or len(value) != len(self.value)
+        ):
+            raise DBusError("org.bluez.Error.NotPermitted", "Input report is not ready")
+        self.value = value
+        self.emit_properties_changed({"Value": value})
 
     def properties(self) -> dict:
         return {

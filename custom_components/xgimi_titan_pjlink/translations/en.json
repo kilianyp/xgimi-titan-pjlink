@@ -24,7 +24,7 @@
       },
       "bluetooth": {
         "title": "Bluetooth feasibility test",
-        "description": "Tests a local Home Assistant Bluetooth adapter as a virtual remote. Start test opens a two-minute pairing window and requests a bond when the projector connects. Select HA Titan Remote in the projector’s Bluetooth accessory settings. Keep the physical remote paired. This build sends no wake packets or power commands.",
+        "description": "Tests a local Home Assistant Bluetooth adapter as a virtual remote. Start test opens a two-minute pairing window. Select HA Titan Remote on the projector. Once HID ready is on, Test down arrow sends one navigation key so you can verify input on screen. Keep the physical remote paired. No wake or power commands are provided.",
         "data": {
           "name": "Test name",
           "projector_address": "Projector Bluetooth address",
@@ -70,6 +70,9 @@
       },
       "stop_test": {
         "name": "Stop test"
+      },
+      "test_down_arrow": {
+        "name": "Test down arrow"
       }
     },
     "binary_sensor": {

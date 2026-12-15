@@ -17,7 +17,10 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     async_add_entities(
-        [ProbeButton(entry, "start_test"), ProbeButton(entry, "stop_test")]
+        [
+            ProbeButton(entry, action)
+            for action in ("start_test", "stop_test", "test_down_arrow")
+        ]
     )
 
 
@@ -32,5 +35,7 @@ class ProbeButton(ProbeEntity, ButtonEntity):
     async def async_press(self) -> None:
         if self._action == "start_test":
             await self.coordinator.async_start()
+        elif self._action == "test_down_arrow":
+            await self.coordinator.async_test_down_arrow()
         else:
             await self.coordinator.async_stop()

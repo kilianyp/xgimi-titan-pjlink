@@ -10,9 +10,10 @@ Local Home Assistant integration for the **XGIMI TITAN Noir Max**, with two mode
   only PJLink Class 1 `POWR` commands and never performs input discovery.
 - **Bluetooth feasibility test (experimental):** checks whether your local
   Home Assistant Bluetooth adapter can advertise and pair as a HID remote.
-  **This test build sends no wake packets, keypresses, or power commands.**
+  A manual **Test down arrow** button checks whether the projector receives an
+  actual HID key. **No wake or power commands are provided.**
 
-**v0.2.0-beta.3 is a hardware feasibility build.** Bluetooth power control will
+**v0.2.0-beta.4 is a hardware feasibility build.** Bluetooth power control will
 follow only if the Home Assistant OS/BlueZ/adapter test succeeds. No physical
 Bluetooth validation has been completed for this integration.
 
@@ -31,7 +32,7 @@ Requires **Home Assistant 2026.10.4 or newer**. Automated integration tests use
 2. Add `https://github.com/kilianyp/xgimi-titan-pjlink`, category **Integration**.
 3. Find **XGIMI Titan**, formerly named XGIMI Titan PJLink.
 4. For the Bluetooth test, enable **Show beta versions** in the repository's
-   download controls and select **v0.2.0-beta.3**.
+   download controls and select **v0.2.0-beta.4**.
 5. Download and restart Home Assistant.
 
 Existing PJLink entries keep their configuration and entity IDs. The repository
@@ -79,9 +80,14 @@ not require an IP address, YAML, an add-on, or operating system modifications.
 4. Open the new device and press **Start test**. Setup alone never advertises.
 5. Within **two minutes**, open the projector's Bluetooth accessory settings,
    discover **HA Titan Remote**, and select it. Keep the original remote paired.
-6. Observe **Test status** and **HID ready** in Home Assistant. Check that the
-   physical remote and your other Bluetooth integrations still work.
-7. Press **Stop test**, or let the window expire. Download diagnostics from the
+6. Observe **Test status** and **HID ready** in Home Assistant. Keep the existing
+   bond if pairing already succeeded. Check that the physical remote and your
+   other Bluetooth integrations still work.
+7. While HID ready is on, open a projector menu with multiple entries and place
+   the highlight above its bottom item. Press **Test down arrow** in HA and
+   observe whether the highlight moves down. This sends one 100 ms keyboard Down
+   report followed by key release. It does not select an item or send power.
+8. Press **Stop test**, or let the window expire. Download diagnostics from the
    Bluetooth test entry's menu under **Settings → Devices & services**.
 
 The test registers HID, Device Information, and Battery services using the
@@ -104,7 +110,14 @@ changes.
 | Adapter unavailable / Test failed | Download diagnostics for the capability, permission, registration, or connection error |
 
 **HID ready is a feasibility observation, not proof of working keys or projector
-power state.** BlueZ's notification subscription callbacks do not identify their
+power state.** If the projector's accessory menu says disconnected while HA says
+HID ready, the manual navigation test checks whether input actually arrives.
+`navigation_test.result: queued` means press/release notifications were queued;
+only the observed menu movement confirms the projector acted on them. A failed
+movement can also reflect an unsuitable menu/focus position, so use a menu where
+the physical remote's Down key visibly moves the highlight.
+
+BlueZ's notification subscription callbacks do not identify their
 peer. The test therefore withholds HID readiness while any other device is
 connected on the selected adapter. An unrelated connection can produce a
 conservative negative result even if the projector is subscribed.
@@ -140,17 +153,29 @@ cancelling another client's pairing. Other BlueZ errors preserve their exact
 D-Bus error name and a redacted message. The local Pair wait is bounded to 30
 seconds or the remaining test window. A local timeout does not establish that
 the projector is unpaired: the test continues observing properties without
-repeating Pair. Cleanup closes this application's D-Bus connection, allowing
+repeating Pair.
+
+The manual navigation key requires a fresh connected/bonded target observation,
+live HID subscriptions and no other connected adapter peers. Key tests are
+serialized. Cancellation attempts key release; if the link or subscriptions
+change, a skipped release is recorded. The cached report value is reset so a
+later reconnect cannot read a stale key-down. Cleanup waits for an in-flight tap
+to finish before removing services. Queued notifications are not delivery
+confirmation; verify the menu movement on the projector.
+
+Cleanup closes this application's D-Bus connection, allowing
 BlueZ to dispose of a pending pairing request owned by that connection.
 
-Beta 3 adds explicit bonding and application-agent authorization. Beta 2 added
-the bounded adapter pairing window; beta 1 could advertise and accept a
-connection while incoming pairing was disabled.
+Beta 4 adds the manual navigation test, subscription transition events and a
+retained last-active snapshot. Beta 3 added explicit bonding and application-agent
+authorization. Beta 2 added the bounded adapter pairing window; beta 1 could
+advertise and accept a connection while incoming pairing was disabled.
 
 During the window, authenticated BlueZ device signals record short connections
 and trigger bonding immediately. A two-second refresh also checks service and
-adapter availability and subscription observations. There is no Bluetooth polling or automatic advertising after the test
-ends or Home Assistant restarts. A BlueZ restart, adapter loss, or D-Bus failure
+adapter availability and subscription observations. There is no Bluetooth polling
+or automatic advertising after the test ends or Home Assistant restarts.
+A BlueZ restart, adapter loss, or D-Bus failure
 ends the test and requires another manual Start test. Only one Titan test may use
 an adapter at a time; a full advertising slot fails explicitly without evicting
 another integration.
@@ -164,7 +189,13 @@ registration and HID readiness flags return to false. `bluetooth_events` retains
 up to 64 ordered events with elapsed milliseconds, including connection/bond
 changes, Pair outcomes and agent callbacks. `bluez_errors` retains the operation,
 D-Bus error name and redacted message. `bonding_status` and `bonding_attempts`
-summarize the explicit request. `pairing_window_opened`
+summarize the explicit request. `last_active_observation` retains the last
+connection/subscription state and elapsed time before cleanup, while `end_reason`
+records stopped, expired or failed test cleanup. This distinguishes a final false
+flag caused by cleanup from an observed disconnect. Polling observations also
+record connection transitions, and HID subscription losses are included in the
+event history. `navigation_test` records queued press/release and action errors;
+it does not claim delivery confirmation. `pairing_window_opened`
 reports whether this test enabled adapter pairing; `pairing_settings_restored`
 reports cleanup of those settings (null when no change was required).
 
@@ -175,6 +206,8 @@ Send the downloaded diagnostics together with:
 - Projector firmware, HA OS and BlueZ versions where available, adapter model.
 - Whether **HA Titan Remote** appeared and pairing completed.
 - Whether **HID ready** appeared during the window.
+- Whether **Test down arrow** moved a menu highlight, and whether the projector
+  still labelled the remote disconnected at that time.
 - Whether the original remote and normal HA Bluetooth devices kept working.
 - Whether the physical remote baseline produced silent standby with PJLink and
   Serial Port Control disabled.

@@ -24,7 +24,7 @@ _ACTIVE_ADAPTERS: dict[str, BluetoothProbe] = {}
 
 
 class BluetoothProbe:
-    """Observe GATT/HID feasibility without transmitting keys or wake packets.
+    """Observe GATT/HID feasibility and allow one manual navigation test.
 
     A temporary agent authorizes only the configured projector. An explicit Pair
     request selects this application agent without requesting default-agent status.
@@ -83,6 +83,16 @@ class BluetoothProbe:
             "keyboard_subscribed": False,
             "consumer_subscribed": False,
             "target_read_observed": False,
+            "services_resolved": False,
+            "last_active_observation": None,
+            "end_reason": None,
+            "navigation_test": {
+                "attempts": 0,
+                "result": "not_started",
+                "press_queued": False,
+                "release_queued": False,
+                "error": None,
+            },
             "hid_ready": False,
             "other_connected_devices": 0,
             "adapters": [],
@@ -180,14 +190,6 @@ class BluetoothProbe:
     def _device_changed(self, path: str, properties: dict | None) -> None:
         if self._deadline is None or monotonic() >= self._deadline:
             return
-        previous = self._objects.get(path, {}).get(DEVICE, {})
-        if path == self._target_path():
-            for key in ("Connected", "Paired", "Bonded", "ServicesResolved"):
-                value = properties.get(key) if properties is not None else False
-                if (properties is None or key in properties) and previous.get(
-                    key
-                ) != value:
-                    self._event(f"Device1.{key}", str(value).lower())
         if properties is None:
             self._objects.pop(path, None)
         else:
@@ -384,6 +386,34 @@ class BluetoothProbe:
             and not other_count
             and self._data["target_read_observed"]
         )
+        observation = {
+            "projector_connected": connected,
+            "projector_paired": paired,
+            "projector_bonded": bonded,
+            "services_resolved": bool(target.get("ServicesResolved")),
+            "keyboard_subscribed": keyboard,
+            "consumer_subscribed": consumer,
+            "target_read_observed": self._data["target_read_observed"],
+            "hid_ready": ready,
+            "other_connected_devices": other_count,
+        }
+        for key, event in {
+            "projector_connected": "Device1.Connected",
+            "projector_paired": "Device1.Paired",
+            "projector_bonded": "Device1.Bonded",
+            "services_resolved": "Device1.ServicesResolved",
+            "keyboard_subscribed": "HID.KeyboardSubscribed",
+            "consumer_subscribed": "HID.ConsumerSubscribed",
+            "hid_ready": "HID.Ready",
+        }.items():
+            if self._data.get(key) != observation[key]:
+                self._event(event, str(observation[key]).lower())
+        if self._deadline is not None:
+            self._data["last_active_observation"] = {
+                "elapsed_ms": int((monotonic() - self._started) * 1000),
+                **observation,
+            }
+        self._data["services_resolved"] = observation["services_resolved"]
         self._data.update(
             {
                 "projector_connected": connected,
@@ -417,6 +447,90 @@ class BluetoothProbe:
         if ready:
             self._observe_check("hid_subscriptions_with_exclusive_target_connection")
         self._maybe_bond()
+
+    async def async_test_down_arrow(self) -> None:
+        """Send one 100 ms Down key and release, only during a ready test."""
+        async with self._lock:
+            result = {
+                "attempts": self._data["navigation_test"]["attempts"] + 1,
+                "result": "checking",
+                "press_queued": False,
+                "release_queued": False,
+                "error": None,
+            }
+            self._data["navigation_test"] = result
+            keyboard = None
+            pressed = False
+            try:
+                if self._deadline is None or monotonic() >= self._deadline:
+                    raise ProbeError(
+                        "Start a test and wait for HID ready before testing a key"
+                    )
+                if await self._bus.get_owner() != self._owner:
+                    raise ProbeError("BlueZ restarted; start a new test")
+                await self._read_adapter()
+                self._observe_connection()
+                if self._deadline is None or monotonic() >= self._deadline:
+                    raise ProbeError(
+                        "The test window ended before the key could be sent"
+                    )
+                if not self._data["hid_ready"]:
+                    raise ProbeError(
+                        "Wait for HID ready with no other adapter peers connected"
+                    )
+                keyboard = self._application.keyboard
+                pressed = True  # A failed emit can still have queued its signal.
+                keyboard.notify_input(bytes.fromhex("0000510000000000"))
+                result["press_queued"] = True
+                result["result"] = "press_queued"
+                self._event("navigation.down", "press_queued")
+                self._publish()
+                await asyncio.sleep(0.1)
+            except asyncio.CancelledError:
+                result["result"] = "cancelled"
+                self._event("navigation.down", "cancelled")
+                raise
+            except Exception as error:
+                result["result"] = "failed"
+                result["error"] = self._error_text(error)
+                self._remember_error(error, "test_down_arrow")
+                raise ProbeError(result["error"]) from error
+            finally:
+                if pressed:
+                    # No await before key-up: a D-Bus snapshot roundtrip could
+                    # lengthen a 100 ms tap. Signals maintain the current guard.
+                    if (
+                        self._application is not None
+                        and keyboard is self._application.keyboard
+                        and self._data["projector_connected"]
+                        and self._data["projector_paired"]
+                        and self._data["projector_bonded"]
+                        and keyboard.notifying
+                        and not self._data["other_connected_devices"]
+                    ):
+                        try:
+                            keyboard.notify_input(bytes(8))
+                            result["release_queued"] = True
+                            self._event("navigation.down", "release_queued")
+                        except Exception as error:
+                            result["error"] = self._error_text(error)
+                            result["result"] = "release_failed"
+                            self._remember_error(error, "release_down_arrow")
+                    else:
+                        result["result"] = "release_skipped_connection_changed"
+                        self._event(
+                            "navigation.down", "release_skipped_connection_changed"
+                        )
+                    if result["result"] == "press_queued" and result["release_queued"]:
+                        result["result"] = "queued"
+                    # A reconnect must never read a stale key-down value even
+                    # when the link disappeared before key-up could be queued.
+                    keyboard.value = bytes(8)
+                self._publish()
+            if result["result"] != "queued":
+                raise ProbeError(
+                    result["error"] or "Connection changed before key release"
+                )
 
     async def _open_pairing_window(self) -> None:
         properties = self._objects[self._adapter_path][ADAPTER]
@@ -589,12 +703,12 @@ class BluetoothProbe:
                 self._task = asyncio.create_task(self._run_window())
                 self._observe_connection()
             except asyncio.CancelledError:
-                await self._cleanup()
+                await self._cleanup("start_cancelled")
                 self._data["state"] = "stopped"
                 self._publish()
                 raise
             except Exception as error:
-                await self._cleanup()
+                await self._cleanup("start_failed")
                 self._data["state"] = "error"
                 self._data["last_error"] = self._error_text(error)
                 self._remember_error(error, "start_test")
@@ -622,7 +736,7 @@ class BluetoothProbe:
                     self._observe_connection()
                     self._publish()
             async with self._lock:
-                await self._cleanup()
+                await self._cleanup("window_expired")
                 self._data["state"] = "completed"
                 self._task = None
                 self._publish()
@@ -630,14 +744,21 @@ class BluetoothProbe:
             raise
         except Exception as error:
             async with self._lock:
-                await self._cleanup()
+                await self._cleanup("monitor_failed")
                 self._data["state"] = "error"
                 self._data["last_error"] = self._error_text(error)
                 self._remember_error(error, "monitor")
                 self._task = None
                 self._publish()
 
-    async def _cleanup(self) -> None:
+    async def _cleanup(self, reason: str = "stopped") -> None:
+        if (
+            self._deadline is not None
+            or self._application is not None
+            or self._data["end_reason"] is None
+        ):
+            self._data["end_reason"] = reason
+            self._event("test.cleanup", reason)
         self._deadline = None
         if self._unwatch is not None:
             self._unwatch()
