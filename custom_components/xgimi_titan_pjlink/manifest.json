@@ -1,12 +1,12 @@
 {
   "domain": "xgimi_titan_pjlink",
-  "name": "XGIMI Titan PJLink",
+  "name": "XGIMI Titan",
   "codeowners": ["@kilianyp"],
   "config_flow": true,
   "documentation": "https://github.com/kilianyp/xgimi-titan-pjlink",
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/kilianyp/xgimi-titan-pjlink/issues",
-  "requirements": [],
-  "version": "0.1.0"
+  "requirements": ["dbus-fast>=5.0.22"],
+  "version": "0.2.0-beta.5"
 }

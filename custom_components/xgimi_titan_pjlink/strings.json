@@ -1,8 +1,8 @@
 {
-  "title": "XGIMI Titan PJLink",
+  "title": "XGIMI Titan",
   "config": {
     "step": {
-      "user": {
+      "pjlink": {
         "title": "Configure XGIMI Titan PJLink",
         "description": "Connect to your projector over the local network. PJLink authentication must be disabled.",
         "data": {
@@ -13,6 +13,26 @@
         },
         "data_description": {
           "scan_interval": "Between 1 and 3600 seconds. The default is 10 seconds."
+        }
+      },
+      "user": {
+        "title": "XGIMI Titan",
+        "menu_options": {
+          "pjlink": "PJLink power control",
+          "bluetooth": "Bluetooth feasibility test (experimental)"
+        }
+      },
+      "bluetooth": {
+        "title": "Bluetooth feasibility test",
+        "description": "Tests a local Home Assistant Bluetooth adapter as a virtual remote. Start test opens a two-minute pairing window. Select HA Titan Remote on the projector. Once HID ready is on, Test down arrow sends one navigation key so you can verify input on screen. Keep the physical remote paired. No wake or power commands are provided.",
+        "data": {
+          "name": "Test name",
+          "projector_address": "Projector Bluetooth address",
+          "adapter": "Local Bluetooth adapter"
+        },
+        "data_description": {
+          "projector_address": "The projector’s Bluetooth MAC address, in AA:BB:CC:DD:EE:FF format. This is separate from its IP address.",
+          "adapter": "Local BlueZ adapter, usually hci0. Remote Bluetooth proxies cannot run this test."
         }
       }
     },
@@ -42,6 +62,39 @@
     "switch": {
       "power": {
         "name": "Power"
+      }
+    },
+    "button": {
+      "start_test": {
+        "name": "Start test"
+      },
+      "stop_test": {
+        "name": "Stop test"
+      },
+      "test_down_arrow": {
+        "name": "Test down arrow"
+      }
+    },
+    "binary_sensor": {
+      "hid_ready": {
+        "name": "HID ready"
+      }
+    },
+    "sensor": {
+      "test_status": {
+        "name": "Test status",
+        "state": {
+          "idle": "Ready to test",
+          "checking": "Checking adapter",
+          "advertising": "Advertising",
+          "connected": "Projector connected",
+          "hid_ready": "HID ready",
+          "stopped": "Stopped",
+          "completed": "Test window ended",
+          "error": "Test failed",
+          "adapter_unavailable": "Adapter unavailable",
+          "bonding": "Pairing with projector"
+        }
       }
     }
   }

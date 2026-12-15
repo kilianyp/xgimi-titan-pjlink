@@ -1,4 +1,4 @@
-"""UI configuration for a PJLink power endpoint."""
+"""Choose PJLink power control or the Bluetooth feasibility test."""
 
 from typing import Any
 
@@ -9,7 +9,17 @@ from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT, CONF_SCAN_INTER
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 
-from .const import DEFAULT_NAME, DEFAULT_PORT, DEFAULT_SCAN_INTERVAL, DOMAIN
+from .const import (
+    CONF_ADAPTER,
+    CONF_CONTROL_MODE,
+    CONF_PROJECTOR_ADDRESS,
+    DEFAULT_NAME,
+    DEFAULT_PORT,
+    DEFAULT_SCAN_INTERVAL,
+    DOMAIN,
+    MODE_BLUETOOTH,
+    MODE_PJLINK,
+)
 from .pjlink import AuthenticationRequired, PJLinkClient, PJLinkError
 
 _NONEMPTY_STRING = probatio.All(cv.string, probatio.Strip, probatio.Length(min=1))
@@ -33,6 +43,13 @@ class TitanConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
+    @classmethod
+    @callback
+    def async_supports_options_flow(
+        cls, config_entry: config_entries.ConfigEntry
+    ) -> bool:
+        return config_entry.data.get(CONF_CONTROL_MODE, MODE_PJLINK) == MODE_PJLINK
+
     @staticmethod
     @callback
     def async_get_options_flow(
@@ -42,6 +59,14 @@ class TitanConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return TitanOptionsFlow()
 
     async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Choose power control or the experimental Bluetooth feasibility test."""
+        return self.async_show_menu(
+            step_id="user", menu_options=["pjlink", "bluetooth"]
+        )
+
+    async def async_step_pjlink(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Show connection settings and test a power query before saving them."""
@@ -67,13 +92,55 @@ class TitanConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "cannot_connect"
             else:
                 return self.async_create_entry(
-                    title=user_input[CONF_NAME], data=user_input
+                    title=user_input[CONF_NAME],
+                    data={**user_input, CONF_CONTROL_MODE: MODE_PJLINK},
                 )
 
         return self.async_show_form(
-            step_id="user",
+            step_id="pjlink",
             data_schema=self.add_suggested_values_to_schema(_SCHEMA, user_input),
             errors=errors,
+        )
+
+    async def async_step_bluetooth(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Configure an installable BlueZ peripheral feasibility experiment."""
+        if user_input is not None:
+            user_input = {
+                **user_input,
+                CONF_NAME: user_input[CONF_NAME].strip(),
+                CONF_PROJECTOR_ADDRESS: user_input[CONF_PROJECTOR_ADDRESS]
+                .strip()
+                .upper(),
+                CONF_ADAPTER: user_input[CONF_ADAPTER].strip(),
+                CONF_CONTROL_MODE: MODE_BLUETOOTH,
+            }
+            self._async_abort_entries_match(
+                {
+                    CONF_CONTROL_MODE: MODE_BLUETOOTH,
+                    CONF_PROJECTOR_ADDRESS: user_input[CONF_PROJECTOR_ADDRESS],
+                }
+            )
+            return self.async_create_entry(title=user_input[CONF_NAME], data=user_input)
+        return self.async_show_form(
+            step_id="bluetooth",
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(
+                        CONF_NAME, default="Titan Bluetooth test"
+                    ): _NONEMPTY_STRING,
+                    probatio.Required(CONF_PROJECTOR_ADDRESS): probatio.All(
+                        _NONEMPTY_STRING,
+                        probatio.Match(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$"),
+                        probatio.Upper,
+                    ),
+                    probatio.Required(CONF_ADAPTER, default="hci0"): probatio.All(
+                        _NONEMPTY_STRING,
+                        probatio.Match(r"^hci[0-9]+$"),
+                    ),
+                }
+            ),
         )
 
 
