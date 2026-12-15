@@ -8,5 +8,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/kilianyp/xgimi-titan-pjlink/issues",
   "requirements": ["dbus-fast>=5.0.22"],
-  "version": "0.2.0-beta.4"
+  "version": "0.2.0-beta.5"
 }

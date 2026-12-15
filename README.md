@@ -13,9 +13,10 @@ Local Home Assistant integration for the **XGIMI TITAN Noir Max**, with two mode
   A manual **Test down arrow** button checks whether the projector receives an
   actual HID key. **No wake or power commands are provided.**
 
-**v0.2.0-beta.4 is a hardware feasibility build.** Bluetooth power control will
-follow only if the Home Assistant OS/BlueZ/adapter test succeeds. No physical
-Bluetooth validation has been completed for this integration.
+**v0.2.0-beta.5 is a hardware feasibility build.** Pairing, bonding and HID
+subscriptions have been observed on user hardware, but the manual navigation
+test has failed. Working remote control remains unverified. Bluetooth power
+control will follow only if the Home Assistant OS/BlueZ/adapter test succeeds.
 
 PJLink enabled on the projector can keep its fans running in active standby.
 The Bluetooth work aims to allow the same silent deep standby as the physical
@@ -32,7 +33,7 @@ Requires **Home Assistant 2026.10.4 or newer**. Automated integration tests use
 2. Add `https://github.com/kilianyp/xgimi-titan-pjlink`, category **Integration**.
 3. Find **XGIMI Titan**, formerly named XGIMI Titan PJLink.
 4. For the Bluetooth test, enable **Show beta versions** in the repository's
-   download controls and select **v0.2.0-beta.4**.
+   download controls and select **v0.2.0-beta.5**.
 5. Download and restart Home Assistant.
 
 Existing PJLink entries keep their configuration and entity IDs. The repository
@@ -166,7 +167,14 @@ confirmation; verify the menu movement on the projector.
 Cleanup closes this application's D-Bus connection, allowing
 BlueZ to dispose of a pending pairing request owned by that connection.
 
-Beta 4 adds the manual navigation test, subscription transition events and a
+Beta 5 adds a bounded GATT operation trace to investigate failed navigation
+despite HID subscriptions. It records the actual LE or BR/EDR transport reported
+by BlueZ, characteristic/descriptor reads, and accepted or rejected protocol mode
+and control-point writes. It leaves the advertised profile and key reports
+unchanged. Keep an existing bond when updating; Start test, try one Down key in
+a suitable menu, then download diagnostics.
+
+Beta 4 added the manual navigation test, subscription transition events and a
 retained last-active snapshot. Beta 3 added explicit bonding and application-agent
 authorization. Beta 2 added the bounded adapter pairing window; beta 1 could
 advertise and accept a connection while incoming pairing was disabled.
@@ -195,7 +203,14 @@ records stopped, expired or failed test cleanup. This distinguishes a final fals
 flag caused by cleanup from an observed disconnect. Polling observations also
 record connection transitions, and HID subscription losses are included in the
 event history. `navigation_test` records queued press/release and action errors;
-it does not claim delivery confirmation. `pairing_window_opened`
+it does not claim delivery confirmation. `gatt_operations` retains up to 64
+reads/writes with UUID, target-match flag, transport, offset, length and D-Bus
+result. Only public HID Information, PnP ID and Report Reference metadata and
+single-byte protocol/control modes are included as hex; input report payloads
+and arbitrary client writes are excluded. `gatt_operations_dropped` counts
+overflow, and `att_links_observed` lists the transports BlueZ reported for the
+configured target. Reads served by BlueZ itself, such as its own Device
+Information service, do not reach this application's trace. `pairing_window_opened`
 reports whether this test enabled adapter pairing; `pairing_settings_restored`
 reports cleanup of those settings (null when no change was required).
 

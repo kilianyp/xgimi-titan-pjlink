@@ -3225,7 +3225,7 @@ wheels = [
 
 [[package]]
 name = "xgimi-titan-pjlink"
-version = "0.2.0b4"
+version = "0.2.0b5"
 source = { virtual = "." }
 
 [package.dev-dependencies]

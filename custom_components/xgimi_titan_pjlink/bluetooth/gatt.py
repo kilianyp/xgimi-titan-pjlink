@@ -56,11 +56,13 @@ class GattCharacteristic(ServiceInterface):
         flags: list[str],
         authorize: Callable,
         changed: Callable,
+        trace: Callable = lambda *_: None,
     ) -> None:
         super().__init__(CHARACTERISTIC)
         self.path, self.service, self.uuid = path, service, uuid16(uuid)
         self.value, self.flags = value, flags
         self._authorize, self._changed = authorize, changed
+        self._trace = trace
         self.notifying = False
 
     @dbus_property(access=PropertyAccess.READ)
@@ -85,20 +87,31 @@ class GattCharacteristic(ServiceInterface):
 
     @dbus_method()
     def ReadValue(self, options: DBusOptions) -> DBusBytes:
-        self._authorize(options)
-        offset = options.get("offset", Variant("q", 0)).value
-        if offset > len(self.value):
-            raise DBusError("org.bluez.Error.InvalidOffset", "Invalid read offset")
-        return self.value[offset:]
+        try:
+            self._authorize(options)
+            offset = options.get("offset", Variant("q", 0)).value
+            if offset > len(self.value):
+                raise DBusError("org.bluez.Error.InvalidOffset", "Invalid read offset")
+            value = self.value[offset:]
+        except DBusError as error:
+            self._trace("ReadValue", self.uuid, options, None, error.type)
+            raise
+        self._trace("ReadValue", self.uuid, options, value, None)
+        return value
 
     @dbus_method()
     def WriteValue(self, value: DBusBytes, options: DBusOptions):
-        self._authorize(options)
-        if self.uuid == uuid16(0x2A4C) and value in (b"\x00", b"\x01"):
-            return
-        if self.uuid == uuid16(0x2A4E) and value == b"\x01":
-            return
-        raise DBusError("org.bluez.Error.NotSupported", "Unsupported write")
+        try:
+            self._authorize(options)
+            if not (
+                (self.uuid == uuid16(0x2A4C) and value in (b"\x00", b"\x01"))
+                or (self.uuid == uuid16(0x2A4E) and value == b"\x01")
+            ):
+                raise DBusError("org.bluez.Error.NotSupported", "Unsupported write")
+        except DBusError as error:
+            self._trace("WriteValue", self.uuid, options, value, error.type)
+            raise
+        self._trace("WriteValue", self.uuid, options, value, None)
 
     @dbus_method()
     def StartNotify(self):
@@ -156,11 +169,19 @@ class ReportReference(ServiceInterface):
 
     @dbus_method()
     def ReadValue(self, options: DBusOptions) -> DBusBytes:
-        self.characteristic._authorize(options)
-        offset = options.get("offset", Variant("q", 0)).value
-        if offset > len(self.value):
-            raise DBusError("org.bluez.Error.InvalidOffset", "Invalid read offset")
-        return self.value[offset:]
+        try:
+            self.characteristic._authorize(options)
+            offset = options.get("offset", Variant("q", 0)).value
+            if offset > len(self.value):
+                raise DBusError("org.bluez.Error.InvalidOffset", "Invalid read offset")
+            value = self.value[offset:]
+        except DBusError as error:
+            self.characteristic._trace(
+                "ReadValue", uuid16(0x2908), options, None, error.type
+            )
+            raise
+        self.characteristic._trace("ReadValue", uuid16(0x2908), options, value, None)
+        return value
 
     def properties(self) -> dict:
         return {
@@ -171,7 +192,13 @@ class ReportReference(ServiceInterface):
 
 
 class GattApplication(ServiceInterface):
-    def __init__(self, path: str, authorize: Callable, changed: Callable) -> None:
+    def __init__(
+        self,
+        path: str,
+        authorize: Callable,
+        changed: Callable,
+        trace: Callable = lambda *_: None,
+    ) -> None:
         super().__init__(OBJECT_MANAGER)
         self.path = path
         self.objects: list[ServiceInterface] = []
@@ -226,6 +253,7 @@ class GattApplication(ServiceInterface):
                     flags,
                     authorize,
                     changed,
+                    trace,
                 )
                 self.objects.append(characteristic)
                 if uuid == 0x2A4D:

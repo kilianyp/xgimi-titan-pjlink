@@ -18,7 +18,7 @@ from .dbus import (
     ProbeError,
 )
 from .gatt import Advertisement, GattApplication
-from .profile import normalize_address, redact_error
+from .profile import normalize_address, redact_error, uuid16
 
 _ACTIVE_ADAPTERS: dict[str, BluetoothProbe] = {}
 
@@ -107,6 +107,9 @@ class BluetoothProbe:
             "bluez_errors": [],
             "bluetooth_events": [],
             "events_dropped": 0,
+            "gatt_operations": [],
+            "gatt_operations_dropped": 0,
+            "att_links_observed": [],
             "pairing_window_opened": False,
             "pairing_settings_restored": None,
             "power_commands_available": False,
@@ -166,6 +169,62 @@ class BluetoothProbe:
 
     def _target_path(self) -> str:
         return f"{self._adapter_path}/dev_{self.projector.replace(':', '_')}"
+
+    def _gatt_trace(
+        self,
+        operation: str,
+        uuid: str,
+        options: dict,
+        value: bytes | None,
+        error_name: str | None,
+    ) -> None:
+        """Record protocol evidence without peer addresses or arbitrary payloads."""
+        target = options.get("device")
+        authorized = target is not None and target.value == self._target_path()
+        link = options.get("link")
+        link = (
+            link.value
+            if link is not None and link.value in ("LE", "BR/EDR")
+            else "unknown"
+        )
+        if authorized and link not in self._data["att_links_observed"]:
+            self._data["att_links_observed"].append(link)
+        offset = options.get("offset", Variant("q", 0)).value
+        record = {
+            "elapsed_ms": (
+                int((monotonic() - self._started) * 1000)
+                if self._started is not None
+                else 0
+            ),
+            "operation": operation,
+            "uuid": uuid,
+            "target": authorized,
+            "link": link,
+            "offset": offset if type(offset) is int and 0 <= offset <= 65535 else None,
+            "length": len(value) if value is not None else None,
+            "result": error_name or "accepted",
+        }
+        # These public metadata values identify the emulated profile; report
+        # payloads and arbitrary client writes must never enter diagnostics.
+        if (
+            authorized
+            and value is not None
+            and not error_name
+            and operation == "ReadValue"
+            and uuid in (uuid16(0x2A4A), uuid16(0x2A50), uuid16(0x2908))
+        ):
+            record["metadata_hex"] = value.hex()
+        if (
+            authorized
+            and uuid in (uuid16(0x2A4C), uuid16(0x2A4E))
+            and value in (b"\x00", b"\x01")
+        ):
+            record["mode_hex"] = value.hex()
+        if len(self._data["gatt_operations"]) < 64:
+            self._data["gatt_operations"].append(record)
+        else:
+            self._data["gatt_operations_dropped"] += 1
+        self._publish()
 
     def _agent_allowed(self, device: str) -> bool:
         return bool(
@@ -662,7 +721,10 @@ class BluetoothProbe:
                 )
                 self._owner = await self._bus.get_owner()
                 self._application = GattApplication(
-                    self._path, self._authorize, self._subscriptions_changed
+                    self._path,
+                    self._authorize,
+                    self._subscriptions_changed,
+                    self._gatt_trace,
                 )
                 agent = PairingAgent(
                     self._agent_path, self._agent_allowed, self._agent_event
