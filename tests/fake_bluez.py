@@ -39,6 +39,9 @@ class FakeBlueZ:
         self.calls = []
         self.exported = {}
         self.failures = {}
+        self.device_changed = None
+        self.pair_gate = None
+        self.pair_pending = False
 
     def _record(self, method, *args):
         self.calls.append((method, *args))
@@ -67,6 +70,8 @@ class FakeBlueZ:
     def disconnect(self):
         self._record("disconnect")
         self.exported.clear()
+        self.device_changed = None
+        self.pair_pending = False
 
     async def register_application(self, adapter, path):
         self._record("register_application", adapter, path)
@@ -87,3 +92,30 @@ class FakeBlueZ:
         if name in self.failures:
             raise self.failures[name]
         self.objects[adapter][ADAPTER][name] = value.value
+
+    async def register_agent(self, path, *, owner):
+        self._record("register_agent", path, owner)
+
+    async def unregister_agent(self, path, *, owner):
+        self._record("unregister_agent", path, owner)
+
+    async def watch_devices(self, adapter, owner, changed):
+        self._record("watch_devices", adapter, owner)
+        self.device_changed = changed
+
+        def unwatch():
+            self.device_changed = None
+
+        return unwatch
+
+    def emit_device(self, path=DEVICE_PATH, **properties):
+        self.objects.setdefault(path, {}).setdefault(DEVICE, {}).update(properties)
+        if self.device_changed:
+            self.device_changed(path, properties)
+
+    async def pair(self, path, *, owner, wait_seconds):
+        self._record("pair", path, owner, wait_seconds)
+        self.pair_pending = True
+        if self.pair_gate is not None:
+            await self.pair_gate.wait()
+        self.pair_pending = False

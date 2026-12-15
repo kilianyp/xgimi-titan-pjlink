@@ -135,7 +135,7 @@ async def test_start_stop_and_preserve_shared_adapter(probe):
     backend, bus = probe
     before = json.dumps(bus.objects, sort_keys=True)
     await backend.async_start()
-    assert len(bus.exported) == 16
+    assert len(bus.exported) == 17
     assert backend.data["state"] == "advertising"
     assert backend.data["pairable_at_start"] is False
     assert backend.data["discovery_at_start"] is True
@@ -149,6 +149,7 @@ async def test_start_stop_and_preserve_shared_adapter(probe):
     assert not backend.data["gatt_registered"]
     assert backend.data["checks_observed"] == [
         "gatt_registration",
+        "pairing_agent_registration",
         "connectable_advertisement_registration",
         "adapter_pairable",
     ]
@@ -296,7 +297,7 @@ async def test_cleanup_keeps_going_after_errors(probe):
         bus.failures[stage] = ProbeError(f"Lost {PROJECTOR}")
     await backend.async_stop()
     assert not bus.exported
-    assert len(backend.data["cleanup_errors"]) == 18
+    assert len(backend.data["cleanup_errors"]) == 19
     assert PROJECTOR not in json.dumps(backend.data)
     assert bus.calls[-1] == ("disconnect",)
 

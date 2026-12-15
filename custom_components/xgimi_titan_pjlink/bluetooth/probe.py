@@ -8,6 +8,7 @@ from time import monotonic
 from dbus_fast import DBusError, Variant
 
 from ..const import BLUETOOTH_TEST_SECONDS
+from .agent import PairingAgent
 from .dbus import (
     ADAPTER,
     ADVERTISING_MANAGER,
@@ -25,8 +26,8 @@ _ACTIVE_ADAPTERS: dict[str, BluetoothProbe] = {}
 class BluetoothProbe:
     """Observe GATT/HID feasibility without transmitting keys or wake packets.
 
-    A bounded adapter pairing window uses the existing BlueZ agent. Discovery,
-    default agents, trust and bonds are left under the existing system policy.
+    A temporary agent authorizes only the configured projector. An explicit Pair
+    request selects this application agent without requesting default-agent status.
     """
 
     def __init__(
@@ -49,10 +50,17 @@ class BluetoothProbe:
         self._advertisement_path = (
             f"/org/homeassistant/xgimi_titan/{entry_id}/advertisement"
         )
+        self._agent_path = f"/org/homeassistant/xgimi_titan/{entry_id}/agent"
         self._adapter_path = ""
         self._bus: BlueZBus | None = None
         self._application: GattApplication | None = None
         self._task: asyncio.Task | None = None
+        self._bond_task: asyncio.Task | None = None
+        self._bond_attempted = False
+        self._deadline: float | None = None
+        self._started: float | None = None
+        self._unwatch: Callable | None = None
+        self._agent_attempted = False
         self._lock = asyncio.Lock()
         self._exported: list[str] = []
         self._gatt_attempted = self._advertising_attempted = False
@@ -81,7 +89,14 @@ class BluetoothProbe:
             "checks_observed": [],
             "last_error": None,
             "cleanup_errors": [],
-            "pairing_policy": "existing_bluez_agent_only",
+            "pairing_policy": "target_only_application_agent",
+            "agent_registered": False,
+            "default_agent_requested": False,
+            "bonding_status": "not_started",
+            "bonding_attempts": 0,
+            "bluez_errors": [],
+            "bluetooth_events": [],
+            "events_dropped": 0,
             "pairing_window_opened": False,
             "pairing_settings_restored": None,
             "power_commands_available": False,
@@ -109,6 +124,144 @@ class BluetoothProbe:
                 if name:
                     value = value.replace(name, "**REDACTED**")
         return value
+
+    def _event(self, event: str, result: str) -> None:
+        events = self._data["bluetooth_events"]
+        if len(events) >= 64:
+            self._data["events_dropped"] += 1
+            return
+        elapsed = (
+            int((monotonic() - self._started) * 1000)
+            if self._started is not None
+            else 0
+        )
+        events.append({"elapsed_ms": elapsed, "event": event, "result": result})
+
+    def _remember_error(self, error: Exception, operation: str) -> None:
+        name = getattr(error, "error_name", None) or getattr(error, "type", None)
+        if not name:
+            name = (
+                "org.freedesktop.DBus.Error.Timeout"
+                if isinstance(error, TimeoutError)
+                else type(error).__name__
+            )
+        detail = {
+            "operation": getattr(error, "operation", None) or operation,
+            "name": name,
+            "message": self._error_text(error),
+        }
+        if len(self._data["bluez_errors"]) < 64:
+            self._data["bluez_errors"].append(detail)
+        self._event(detail["operation"], name)
+
+    def _target_path(self) -> str:
+        return f"{self._adapter_path}/dev_{self.projector.replace(':', '_')}"
+
+    def _agent_allowed(self, device: str) -> bool:
+        return bool(
+            self._deadline is not None
+            and monotonic() < self._deadline
+            and self._agent_attempted
+            and device == self._target_path()
+        )
+
+    def _agent_event(self, method: str, result: str) -> None:
+        self._event(f"Agent1.{method}", result)
+        if method == "Release":
+            self._data["agent_registered"] = False
+            self._agent_attempted = False
+        if result == "rejected_interactive_prompt":
+            self._data["last_error"] = (
+                "BlueZ requested interactive PIN/passkey confirmation; "
+                "this test supports Just Works pairing"
+            )
+        self._publish()
+
+    def _device_changed(self, path: str, properties: dict | None) -> None:
+        if self._deadline is None or monotonic() >= self._deadline:
+            return
+        previous = self._objects.get(path, {}).get(DEVICE, {})
+        if path == self._target_path():
+            for key in ("Connected", "Paired", "Bonded", "ServicesResolved"):
+                value = properties.get(key) if properties is not None else False
+                if (properties is None or key in properties) and previous.get(
+                    key
+                ) != value:
+                    self._event(f"Device1.{key}", str(value).lower())
+        if properties is None:
+            self._objects.pop(path, None)
+        else:
+            self._objects.setdefault(path, {}).setdefault(DEVICE, {}).update(properties)
+        self._observe_connection()
+        self._publish()
+
+    def _maybe_bond(self) -> None:
+        if (
+            self._task is None
+            or self._bond_attempted
+            or not self._agent_allowed(self._target_path())
+            or not self._data["projector_connected"]
+            or self._data["projector_bonded"]
+        ):
+            return
+        self._bond_attempted = True
+        self._bond_task = asyncio.create_task(self._request_bond())
+
+    async def _request_bond(self) -> None:
+        try:
+            if await self._bus.get_owner() != self._owner:
+                raise ProbeError("BlueZ restarted before bonding", operation="Pair")
+            await self._read_adapter()
+            target = self._objects.get(self._target_path(), {}).get(DEVICE, {})
+            if not self._agent_allowed(self._target_path()) or not target.get(
+                "Connected"
+            ):
+                self._data["bonding_status"] = "connection_lost_before_request"
+                self._observe_connection()
+                return
+            if target.get("Bonded"):
+                self._data["bonding_status"] = "bond_already_present"
+                self._observe_connection()
+                return
+            self._data["bonding_attempts"] += 1
+            self._data["bonding_status"] = "pending"
+            self._data["state"] = "bonding"
+            self._event("Device1.Pair", "requested")
+            self._publish()
+            await self._bus.pair(
+                self._target_path(),
+                owner=self._owner,
+                wait_seconds=max(0.001, min(30, self._deadline - monotonic())),
+            )
+            self._data["bonding_status"] = "request_succeeded"
+            self._event("Device1.Pair", "request_succeeded")
+            await self._read_adapter()
+            self._observe_connection()
+        except asyncio.CancelledError:
+            self._data["bonding_status"] = "cancelled"
+            self._event("Device1.Pair", "wait_cancelled_connection_closing")
+            raise
+        except Exception as error:
+            self._remember_error(error, "Pair")
+            name = getattr(error, "error_name", None)
+            if name in ("org.bluez.Error.InProgress", "org.bluez.Error.AlreadyExists"):
+                self._data["bonding_status"] = (
+                    "in_progress_elsewhere"
+                    if name.endswith("InProgress")
+                    else "already_exists"
+                )
+            else:
+                if self._data["bonding_status"] != "request_succeeded":
+                    self._data["bonding_status"] = (
+                        "timed_out"
+                        if isinstance(error, TimeoutError)
+                        or name == "org.freedesktop.DBus.Error.Timeout"
+                        else "failed"
+                    )
+                self._data["last_error"] = self._error_text(error)
+            self._observe_connection()
+        finally:
+            self._publish()
 
     async def _read_adapter(self) -> None:
         if self._bus is None:
@@ -170,6 +323,7 @@ class BluetoothProbe:
             except Exception as error:
                 self._data["state"] = "adapter_unavailable"
                 self._data["last_error"] = self._error_text(error)
+                self._remember_error(error, "inspect")
                 if self._bus is not None:
                     self._bus.disconnect()
                     self._bus = None
@@ -177,7 +331,7 @@ class BluetoothProbe:
 
     def _authorize(self, options: dict) -> None:
         device = options.get("device")
-        expected = f"{self._adapter_path}/dev_{self.projector.replace(':', '_')}"
+        expected = self._target_path()
         if device is None or device.value != expected:
             raise DBusError(
                 "org.bluez.Error.NotAuthorized",
@@ -199,7 +353,7 @@ class BluetoothProbe:
     def _observe_connection(self) -> None:
         if self._application is None:
             return
-        target_path = f"{self._adapter_path}/dev_{self.projector.replace(':', '_')}"
+        target_path = self._target_path()
         target = self._objects.get(target_path, {}).get(DEVICE, {})
         connected = bool(target.get("Connected"))
         paired = bool(target.get("Paired"))
@@ -241,6 +395,8 @@ class BluetoothProbe:
                 "hid_ready": ready,
                 "state": "hid_ready"
                 if ready
+                else "bonding"
+                if connected and self._data["bonding_status"] == "pending"
                 else "connected"
                 if connected
                 else "advertising"
@@ -260,6 +416,7 @@ class BluetoothProbe:
             self._observe_check("consumer_subscription")
         if ready:
             self._observe_check("hid_subscriptions_with_exclusive_target_connection")
+        self._maybe_bond()
 
     async def _open_pairing_window(self) -> None:
         properties = self._objects[self._adapter_path][ADAPTER]
@@ -350,6 +507,8 @@ class BluetoothProbe:
             if self._task is not None:
                 return
             self._data = self._initial_data()
+            self._started = monotonic()
+            self._bond_attempted = False
             self._data["state"] = "checking"
             self._publish()
             try:
@@ -391,6 +550,9 @@ class BluetoothProbe:
                 self._application = GattApplication(
                     self._path, self._authorize, self._subscriptions_changed
                 )
+                agent = PairingAgent(
+                    self._agent_path, self._agent_allowed, self._agent_event
+                )
                 advertisement = Advertisement(
                     self._advertisement_path,
                     self._seconds,
@@ -400,6 +562,7 @@ class BluetoothProbe:
                     self._application,
                     *self._application.objects,
                     advertisement,
+                    agent,
                 ]:
                     self._bus.export(obj.path, obj)
                     self._exported.append(obj.path)
@@ -407,6 +570,14 @@ class BluetoothProbe:
                 await self._bus.register_application(self._adapter_path, self._path)
                 self._data["gatt_registered"] = True
                 self._observe_check("gatt_registration")
+                self._deadline = monotonic() + self._seconds
+                self._agent_attempted = True
+                await self._bus.register_agent(self._agent_path, owner=self._owner)
+                self._data["agent_registered"] = True
+                self._observe_check("pairing_agent_registration")
+                self._unwatch = await self._bus.watch_devices(
+                    self._adapter_path, self._owner, self._device_changed
+                )
                 self._advertising_attempted = True
                 await self._bus.register_advertisement(
                     self._adapter_path, advertisement.path
@@ -416,6 +587,7 @@ class BluetoothProbe:
                 await self._open_pairing_window()
                 self._data["state"] = "advertising"
                 self._task = asyncio.create_task(self._run_window())
+                self._observe_connection()
             except asyncio.CancelledError:
                 await self._cleanup()
                 self._data["state"] = "stopped"
@@ -425,12 +597,13 @@ class BluetoothProbe:
                 await self._cleanup()
                 self._data["state"] = "error"
                 self._data["last_error"] = self._error_text(error)
+                self._remember_error(error, "start_test")
                 self._publish()
                 raise ProbeError(self._data["last_error"]) from error
             self._publish()
 
     async def _run_window(self) -> None:
-        deadline = monotonic() + self._seconds
+        deadline = self._deadline
         try:
             while monotonic() < deadline:
                 await asyncio.sleep(min(2, max(0, deadline - monotonic())))
@@ -460,11 +633,31 @@ class BluetoothProbe:
                 await self._cleanup()
                 self._data["state"] = "error"
                 self._data["last_error"] = self._error_text(error)
+                self._remember_error(error, "monitor")
                 self._task = None
                 self._publish()
 
     async def _cleanup(self) -> None:
+        self._deadline = None
+        if self._unwatch is not None:
+            self._unwatch()
+            self._unwatch = None
+        if self._bond_task is not None:
+            if not self._bond_task.done():
+                self._bond_task.cancel()
+            await asyncio.gather(self._bond_task, return_exceptions=True)
+            self._bond_task = None
         if self._bus is not None:
+            if self._agent_attempted:
+                try:
+                    await self._bus.unregister_agent(
+                        self._agent_path, owner=self._owner
+                    )
+                except Exception as error:
+                    self._data["cleanup_errors"].append(self._error_text(error))
+                    self._remember_error(error, "UnregisterAgent")
+                self._agent_attempted = False
+            self._data["agent_registered"] = False
             for attempted, method, path in [
                 (
                     self._advertising_attempted,
@@ -478,6 +671,7 @@ class BluetoothProbe:
                         await method(self._adapter_path, path)
                     except Exception as error:
                         self._data["cleanup_errors"].append(self._error_text(error))
+                        self._remember_error(error, "unregister")
             for path in reversed(self._exported):
                 try:
                     self._bus.unexport(path)
@@ -487,6 +681,7 @@ class BluetoothProbe:
                 await self._restore_pairing_settings()
             except Exception as error:
                 self._data["cleanup_errors"].append(self._error_text(error))
+                self._remember_error(error, "restore_pairing_settings")
             try:
                 self._bus.disconnect()
             except Exception as error:

@@ -12,7 +12,7 @@ Local Home Assistant integration for the **XGIMI TITAN Noir Max**, with two mode
   Home Assistant Bluetooth adapter can advertise and pair as a HID remote.
   **This test build sends no wake packets, keypresses, or power commands.**
 
-**v0.2.0-beta.2 is a hardware feasibility build.** Bluetooth power control will
+**v0.2.0-beta.3 is a hardware feasibility build.** Bluetooth power control will
 follow only if the Home Assistant OS/BlueZ/adapter test succeeds. No physical
 Bluetooth validation has been completed for this integration.
 
@@ -31,7 +31,7 @@ Requires **Home Assistant 2026.10.4 or newer**. Automated integration tests use
 2. Add `https://github.com/kilianyp/xgimi-titan-pjlink`, category **Integration**.
 3. Find **XGIMI Titan**, formerly named XGIMI Titan PJLink.
 4. For the Bluetooth test, enable **Show beta versions** in the repository's
-   download controls and select **v0.2.0-beta.2**.
+   download controls and select **v0.2.0-beta.3**.
 5. Download and restart Home Assistant.
 
 Existing PJLink entries keep their configuration and entity IDs. The repository
@@ -97,6 +97,7 @@ changes.
 | --- | --- |
 | Ready to test | Adapter inspection succeeded; press Start test |
 | Advertising | BlueZ accepted GATT and advertisement registration; discovery still needs checking on the projector |
+| Pairing with projector | An explicit BlueZ pairing request is pending; this does not yet confirm a bond |
 | Projector connected | BlueZ sees the configured projector connected; HID readiness is not yet established |
 | HID ready | Target is connected, paired and bonded, has accessed the test GATT server, both reports have notification subscriptions, and no other device is connected on that adapter |
 | Test window ended / Stopped | This test's GATT objects and advertisement have been removed |
@@ -108,28 +109,47 @@ peer. The test therefore withholds HID readiness while any other device is
 connected on the selected adapter. An unrelated connection can produce a
 conservative negative result even if the projector is subscribed.
 
-The test uses the **existing BlueZ pairing agent**. If the adapter is initially
-non-pairable, Start test enables incoming pairing with a **120-second BlueZ
-pairable timeout**. Stop, timeout, reload and HA shutdown close that window and
-restore the previous timeout. BlueZ's timer bounds incoming pairing if HA exits
-unexpectedly. An already-pairable adapter is left under its existing settings.
-Pairability is shared across the adapter; the existing agent still handles
-incoming pairing requests. GATT reads and writes accept only the configured
-projector's device identity.
+Start test registers a temporary **NoInputNoOutput pairing agent** and opens a
+bounded pairing window. When the configured projector connects, the integration
+makes **one explicit BlueZ `Device1.Pair` request per test window** on that
+existing connection. BlueZ uses this application's agent for its own request.
+The agent accepts Just Works authorization only for that projector and window;
+service authorization is limited to HID. PIN entry, passkey display and numeric
+confirmation are rejected with a diagnostic event, rather than automatically
+confirmed. PINs, passkeys and bond keys are never included in the export.
 
-The test does not install a default agent, trust devices, remove bonds, stop
-scanning, reset the controller, or unregister another application's
-advertisements. Restoration checks the BlueZ service owner, adapter identity and
-pairable timeout, and reports a cleanup error instead of overwriting replacement
-hardware or settings changed by another application. If pairing fails despite an
-open window, the existing agent or policy may be insufficient. Stop and share
-diagnostics before changing HA OS system services.
+The integration never calls `RequestDefaultAgent`. BlueZ keeps an existing
+default agent; if none exists, BlueZ can automatically select the registered
+test agent as its temporary default. That agent rejects other devices. It is
+unregistered when the test ends. The integration does not trust devices, remove
+bonds, stop scanning, reset the controller, or unregister another application's
+advertisements.
 
-Beta 2 fixes beta 1's missing pairing window: beta 1 could advertise and accept a
-connection while the adapter still rejected incoming pairing.
+If the adapter is initially non-pairable, Start test sets a **120-second BlueZ
+pairable timeout** before enabling incoming pairing. Stop, timeout, reload and
+HA shutdown close that window and restore the previous timeout. BlueZ's timer
+bounds incoming pairing if HA exits unexpectedly. An already-pairable adapter is
+left under its existing settings. Restoration checks the BlueZ service owner,
+adapter identity and timeout; changed hardware or policy is reported instead of
+overwritten. If pairing cannot be closed, cleanup leaves the finite timeout.
 
-During the window, connection and subscription observations refresh every two
-seconds. There is no Bluetooth polling or automatic advertising after the test
+A successful Pair method return is separate from observing `Paired`, `Bonded`
+and both HID subscriptions. Already-bonded peers do not receive another Pair
+request. `InProgress` and `AlreadyExists` are recorded without retrying or
+cancelling another client's pairing. Other BlueZ errors preserve their exact
+D-Bus error name and a redacted message. The local Pair wait is bounded to 30
+seconds or the remaining test window. A local timeout does not establish that
+the projector is unpaired: the test continues observing properties without
+repeating Pair. Cleanup closes this application's D-Bus connection, allowing
+BlueZ to dispose of a pending pairing request owned by that connection.
+
+Beta 3 adds explicit bonding and application-agent authorization. Beta 2 added
+the bounded adapter pairing window; beta 1 could advertise and accept a
+connection while incoming pairing was disabled.
+
+During the window, authenticated BlueZ device signals record short connections
+and trigger bonding immediately. A two-second refresh also checks service and
+adapter availability and subscription observations. There is no Bluetooth polling or automatic advertising after the test
 ends or Home Assistant restarts. A BlueZ restart, adapter loss, or D-Bus failure
 ends the test and requires another manual Start test. Only one Titan test may use
 an adapter at a time; a full advertising slot fails explicitly without evicting
@@ -140,7 +160,11 @@ device paths. They contain capabilities, live registration/connection flags,
 checks observed during the window, and errors; no bonding keys or list of paired
 devices is exported. `checks_observed` retains individual pairing, target GATT access, and keyboard
 and consumer subscription milestones after the window ends, while live
-registration and HID readiness flags return to false. `pairing_window_opened`
+registration and HID readiness flags return to false. `bluetooth_events` retains
+up to 64 ordered events with elapsed milliseconds, including connection/bond
+changes, Pair outcomes and agent callbacks. `bluez_errors` retains the operation,
+D-Bus error name and redacted message. `bonding_status` and `bonding_attempts`
+summarize the explicit request. `pairing_window_opened`
 reports whether this test enabled adapter pairing; `pairing_settings_restored`
 reports cleanup of those settings (null when no change was required).
 
@@ -248,7 +272,8 @@ Bluetooth protocol research is credited to:
   and [power/pairing research](https://github.com/mrmachine/esp32-remote/blob/main/docs/xgimi-power-and-pairing.md).
 - [manymuch/Xgimi-4-Home-Assistant](https://github.com/manymuch/Xgimi-4-Home-Assistant)
   for the wake protocol reference; wake transmission is not in this feasibility build.
-- [BlueZ D-Bus API documentation](https://github.com/bluez/bluez/tree/master/doc).
+- [BlueZ D-Bus API documentation](https://github.com/bluez/bluez/tree/master/doc),
+  including the Device1 Pair and Agent1 interfaces for the native bonding flow.
 
 The GATT implementation was written independently from the documented API and
 captured protocol facts; no GPL implementation code was incorporated. This

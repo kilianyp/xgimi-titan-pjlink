@@ -175,3 +175,34 @@ async def test_home_assistant_stop_removes_test_objects(hass, bluetooth_entry, b
     await hass.async_block_till_done()
     assert not bluez.exported
     assert bluetooth_entry.runtime_data.backend.data["state"] == "stopped"
+
+
+@pytest.mark.parametrize("action", ["reload", "unload", "shutdown"])
+async def test_pending_bond_disposed_on_entry_lifecycle(
+    hass, bluetooth_entry, bluez, action
+):
+    import asyncio
+
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+
+    from .fake_bluez import DEVICE_PATH
+
+    assert await hass.config_entries.async_setup(bluetooth_entry.entry_id)
+    await hass.async_block_till_done()
+    coordinator = bluetooth_entry.runtime_data
+    await coordinator.async_start()
+    bluez.pair_gate = asyncio.Event()
+    bluez.emit_device(Connected=True)
+    await asyncio.sleep(0)
+    assert bluez.pair_pending
+    if action == "shutdown":
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    elif action == "reload":
+        assert await hass.config_entries.async_reload(bluetooth_entry.entry_id)
+    else:
+        assert await hass.config_entries.async_unload(bluetooth_entry.entry_id)
+    await hass.async_block_till_done()
+    assert not bluez.pair_pending and not bluez.exported
+    assert coordinator.backend.data["bonding_status"] == "cancelled"
+    assert coordinator.backend.data["pairing_settings_restored"]
+    assert any(call[0] == "pair" and call[1] == DEVICE_PATH for call in bluez.calls)

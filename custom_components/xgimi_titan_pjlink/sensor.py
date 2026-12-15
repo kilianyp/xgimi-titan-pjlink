@@ -25,6 +25,7 @@ class ProbeStatusSensor(ProbeEntity, SensorEntity):
         "checking",
         "advertising",
         "connected",
+        "bonding",
         "hid_ready",
         "stopped",
         "completed",
